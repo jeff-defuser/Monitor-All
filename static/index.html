@@ -463,8 +463,107 @@
     stroke-dasharray: 5 5;
     animation: flowDash 1.15s linear infinite;
   }
+  @keyframes flowDashRev {
+    to { stroke-dashoffset: 20; }
+  }
+  .flow-anim-rev {
+    stroke-dasharray: 5 5;
+    animation: flowDashRev 1.15s linear infinite;
+  }
   @media (prefers-reduced-motion: reduce) {
-    .flow-anim { animation: none; }
+    .flow-anim, .flow-anim-rev { animation: none; }
+  }
+
+  /* CX7 Interconnect Transfer Card */
+  .cx7-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+    gap: 10px;
+    align-items: stretch;
+  }
+  .cx7-grid > .well { min-width: 0; }
+  @media (max-width: 980px) {
+    .cx7-grid { grid-template-columns: 1fr; }
+  }
+  .cx7-flow-svg { width: 100%; min-width: 0; }
+  .cx7-ports {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-top: 8px;
+  }
+  .cx7-port-pill {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    max-width: 100%;
+    padding: 4px 8px;
+    font-family: var(--mono);
+    font-size: 10px;
+    background: var(--well-2);
+    border: 1px solid var(--line);
+    color: var(--text-2);
+  }
+  .cx7-port-pill.down { opacity: 0.62; }
+  .cx7-port-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--red);
+    flex-shrink: 0;
+  }
+  .cx7-port-dot.up { background: var(--green); }
+  .cx7-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 8px;
+  }
+  @media (max-width: 600px) {
+    .cx7-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .cx7-kpi {
+    padding: 5px 7px;
+    background: var(--well-2);
+    border: 1px solid var(--line);
+    min-width: 0;
+  }
+  .cx7-kpi .k {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: var(--text-3);
+    text-transform: uppercase;
+  }
+  .cx7-kpi .v {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+    margin-top: 1px;
+    white-space: nowrap;
+  }
+  .cx7-kpi .v.tx { color: var(--green); }
+  .cx7-kpi .v.rx { color: var(--blue); }
+  .cx7-kpi .s {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    line-height: 1.3;
+    color: var(--text-3);
+    margin-top: 2px;
+    white-space: normal;
+  }
+  .cx7-util-bar {
+    height: 4px;
+    background: var(--gauge-track);
+    border: 1px solid var(--line);
+    margin-top: 4px;
+    overflow: hidden;
+  }
+  .cx7-util-fill {
+    height: 100%;
+    background: var(--purple);
+    width: 0%;
   }
 
   /* Gauges Grid (VPS Vitals) */
@@ -1407,6 +1506,56 @@
         </div>
       </div>
 
+      <!-- CX7 Interconnect Transfer Speed -->
+      <div class="next-window section-gap" id="cx7-card">
+        <div class="next-titlebar">
+          <div class="tb-left">
+            <span class="tb-box"></span>
+            <span class="tb-title">CX7 Interconnect Transfer</span>
+            <span class="tb-sub" id="cx7-sub">ConnectX-7 · MSI ⇄ ASUS · 15s samples</span>
+          </div>
+          <div class="tb-badges">
+            <span class="tb-badge role-idle" id="cx7-badge">MEASURING</span>
+          </div>
+        </div>
+        <div class="next-body">
+          <div class="cx7-grid">
+            <div class="well" style="padding:8px 10px; display:flex; flex-direction:column; justify-content:space-between;">
+              <div class="diagram-wrap" style="padding:0;">
+                <svg class="diagram-svg cx7-flow-svg" id="cx7-topo-svg" viewBox="0 0 540 144" aria-label="CX7 MSI to ASUS transfer diagram">
+                  <text x="270" y="76" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="11">Loading CX7 telemetry…</text>
+                </svg>
+              </div>
+              <div class="cx7-ports" id="cx7-ports"></div>
+            </div>
+            <div class="well" style="padding:9px 11px; display:flex; flex-direction:column; justify-content:space-between;">
+              <div>
+                <div class="charts-toolbar" style="margin-bottom:4px;">
+                  <div class="legend" style="font-size:10px; gap:8px;">
+                    <span><i class="swatch" style="background:var(--green);"></i>MSI → ASUS</span>
+                    <span><i class="swatch" style="background:var(--blue);"></i>ASUS → MSI</span>
+                    <span class="chart-stat" id="stat-chart-cx7">MB/s</span>
+                  </div>
+                  <div class="seg-group" id="cx7-range-group">
+                    <button type="button" class="seg-btn" data-hours="1" onclick="setSparkHours(1)">1h</button>
+                    <button type="button" class="seg-btn active" data-hours="6" onclick="setSparkHours(6)">6h</button>
+                    <button type="button" class="seg-btn" data-hours="24" onclick="setSparkHours(24)">24h</button>
+                    <button type="button" class="seg-btn" data-hours="72" onclick="setSparkHours(72)">3d</button>
+                  </div>
+                </div>
+                <svg class="sparkline" id="chart-cx7" viewBox="0 0 320 108"><text x="160" y="56" text-anchor="middle" fill="var(--text-3)" font-size="10.5" font-family="var(--mono)">Loading samples…</text></svg>
+              </div>
+              <div class="cx7-kpis" id="cx7-kpis">
+                <div class="cx7-kpi"><div class="k">MSI → ASUS</div><div class="v tx" id="cx7-kpi-m2a">—</div><div class="s" id="cx7-kpi-m2a-sub">total —</div></div>
+                <div class="cx7-kpi"><div class="k">ASUS → MSI</div><div class="v rx" id="cx7-kpi-a2m">—</div><div class="s" id="cx7-kpi-a2m-sub">total —</div></div>
+                <div class="cx7-kpi"><div class="k">Bi-dir Total</div><div class="v" id="cx7-kpi-tot">—</div><div class="s" id="cx7-kpi-tot-sub">—</div><div class="cx7-util-bar"><div class="cx7-util-fill" id="cx7-util-fill"></div></div></div>
+                <div class="cx7-kpi"><div class="k">Window Peak</div><div class="v" id="cx7-kpi-pk">—</div><div class="s" id="cx7-kpi-pk-sub">—</div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Node Cards -->
       <div class="two-col" id="nodes-grid"></div>
 
@@ -2055,6 +2204,7 @@ function togglePrivacy() {
   applyPrivacyUI();
   if (nodesCache.length) {
     renderClusterDiagram(nodesCache);
+    renderCx7Card(nodesCache);
     renderNodes(nodesCache);
     renderEngines(nodesCache);
   }
@@ -2076,7 +2226,7 @@ applyTheme(localStorage.getItem('spark_theme_v3') || 'next');
 // --- Range selectors ---
 function setSparkHours(h) {
   sparkHours = h;
-  document.querySelectorAll('#spark-range-group .seg-btn').forEach(b => {
+  document.querySelectorAll('#spark-range-group .seg-btn, #cx7-range-group .seg-btn').forEach(b => {
     b.classList.toggle('active', Number(b.dataset.hours) === h);
   });
   loadMetrics();
@@ -2379,6 +2529,7 @@ async function loadOverview(force = false) {
     nodesCache = nodes;
     updateSparksScopePill(nodes);
     renderClusterDiagram(nodes);
+    renderCx7Card(nodes);
     renderNodes(nodes);
     renderEngines(nodes);
   } catch (e) {
@@ -2459,6 +2610,148 @@ function renderClusterDiagram(nodes) {
     <text x="440" y="64" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="9.5">${esc(linkSub)}</text>
     ${nodeBox(576, sp1, 'MSI Spark (sp1)', 'WORKER / MEDIA')}
   `;
+}
+
+function renderCx7Card(nodes) {
+  const svg = document.getElementById('cx7-topo-svg');
+  const portsEl = document.getElementById('cx7-ports');
+  const badge = document.getElementById('cx7-badge');
+  const sub = document.getElementById('cx7-sub');
+  if (!svg || !portsEl) return;
+
+  const sp1 = nodes.find(n => n.id === 'sp1');
+  const sp2 = nodes.find(n => n.id === 'sp2');
+  const c1 = (sp1 && sp1.online && sp1.cx7) ? sp1.cx7 : null;
+  const c2 = (sp2 && sp2.online && sp2.cx7) ? sp2.cx7 : null;
+
+  // Directional speeds (bytes/s): prefer sender TX, fallback to receiver RX
+  const m2aBps = (c1 && c1.tx_bps != null) ? c1.tx_bps : ((c2 && c2.rx_bps != null) ? c2.rx_bps : null);
+  const a2mBps = (c2 && c2.tx_bps != null) ? c2.tx_bps : ((c1 && c1.rx_bps != null) ? c1.rx_bps : null);
+  const m2aTotal = (c1 && c1.tx_bytes != null) ? c1.tx_bytes : ((c2 && c2.rx_bytes != null) ? c2.rx_bytes : null);
+  const a2mTotal = (c2 && c2.tx_bytes != null) ? c2.tx_bytes : ((c1 && c1.rx_bytes != null) ? c1.rx_bytes : null);
+
+  const upCount = Math.max(c1 ? (c1.up_count || 0) : 0, c2 ? (c2.up_count || 0) : 0);
+  const maxSpdMbps = Math.max(c1 ? (c1.max_speed_mbps || 0) : 0, c2 ? (c2.max_speed_mbps || 0) : 0);
+  const totSpdMbps = Math.max(c1 ? (c1.total_speed_mbps || 0) : 0, c2 ? (c2.total_speed_mbps || 0) : 0);
+  const linkCapBps = totSpdMbps > 0 ? (totSpdMbps * 1e6 / 8) : (200e9 / 8);
+
+  const m2aActive = m2aBps != null && m2aBps >= 256 * 1024;
+  const a2mActive = a2mBps != null && a2mBps >= 256 * 1024;
+  const biBps = (m2aBps != null || a2mBps != null) ? ((m2aBps || 0) + (a2mBps || 0)) : null;
+  const spdLabel = maxSpdMbps >= 1000 ? `${Math.round(maxSpdMbps / 1000)}G` : (maxSpdMbps > 0 ? `${maxSpdMbps}M` : '—');
+  const utilPct = (biBps != null && linkCapBps > 0) ? Math.min(100, (biBps / linkCapBps) * 100) : 0;
+
+  if (sub) {
+    const capTxt = upCount > 0 ? `${upCount}× ${spdLabel} active` : 'no active CX7 link';
+    sub.textContent = `ConnectX-7 · ${capTxt} · 15s samples`;
+  }
+  if (badge) {
+    if (!c1 && !c2) {
+      badge.className = 'tb-badge offline';
+      badge.textContent = 'NO PROBE';
+    } else if (upCount === 0) {
+      badge.className = 'tb-badge offline';
+      badge.textContent = 'LINK DOWN';
+    } else if (m2aActive || a2mActive) {
+      badge.className = 'tb-badge llm-live';
+      badge.textContent = `ACTIVE · ${fmtByteRate(biBps)}`;
+    } else if (biBps == null) {
+      badge.className = 'tb-badge warn';
+      badge.textContent = `${upCount}× ${spdLabel} UP · MEASURING`;
+    } else {
+      badge.className = 'tb-badge online';
+      badge.textContent = `${upCount}× ${spdLabel} UP · IDLE`;
+    }
+  }
+
+  const elM2a = document.getElementById('cx7-kpi-m2a');
+  const elM2aS = document.getElementById('cx7-kpi-m2a-sub');
+  const elA2m = document.getElementById('cx7-kpi-a2m');
+  const elA2mS = document.getElementById('cx7-kpi-a2m-sub');
+  const elTot = document.getElementById('cx7-kpi-tot');
+  const elTotS = document.getElementById('cx7-kpi-tot-sub');
+  const elFill = document.getElementById('cx7-util-fill');
+  if (elM2a) elM2a.textContent = m2aBps != null ? fmtByteRate(m2aBps) : (c1 || c2 ? 'meas…' : '—');
+  if (elM2aS) elM2aS.innerHTML = `${m2aBps != null ? esc(fmtRate(m2aBps)) + '<br>' : ''}Σ ${esc(fmtBytes(m2aTotal))}`;
+  if (elA2m) elA2m.textContent = a2mBps != null ? fmtByteRate(a2mBps) : (c1 || c2 ? 'meas…' : '—');
+  if (elA2mS) elA2mS.innerHTML = `${a2mBps != null ? esc(fmtRate(a2mBps)) + '<br>' : ''}Σ ${esc(fmtBytes(a2mTotal))}`;
+  if (elTot) elTot.textContent = biBps != null ? fmtByteRate(biBps) : '—';
+  if (elTotS) {
+    const capG = Math.round(totSpdMbps / 1000);
+    elTotS.textContent = biBps != null ? `${utilPct < 0.1 && biBps > 0 ? '<0.1' : utilPct.toFixed(1)}% of ${capG || 200}G` : `${upCount}× ${spdLabel} up`;
+  }
+  if (elFill) elFill.style.width = `${Math.max(biBps > 0 ? 1 : 0, utilPct).toFixed(1)}%`;
+
+  const pipeStyle = (bps, active) => {
+    if (!active) return { w: 1.6, dur: '' };
+    const mbps = bps * 8 / 1e6;
+    const w = mbps >= 50000 ? 4.4 : (mbps >= 10000 ? 3.5 : (mbps >= 1000 ? 2.8 : 2.3));
+    const dur = mbps >= 50000 ? '0.32s' : (mbps >= 10000 ? '0.5s' : (mbps >= 1000 ? '0.8s' : '1.15s'));
+    return { w, dur };
+  };
+  const m2aSt = pipeStyle(m2aBps || 0, m2aActive);
+  const a2mSt = pipeStyle(a2mBps || 0, a2mActive);
+  const m2aClr = m2aActive ? '#0d8a55' : (upCount > 0 ? 'var(--green)' : 'var(--bevel-lo)');
+  const a2mClr = a2mActive ? '#1d4ed8' : (upCount > 0 ? 'var(--blue)' : 'var(--bevel-lo)');
+  const m2aLbl = m2aBps != null ? fmtByteRate(m2aBps) : (c1 || c2 ? 'measuring…' : '—');
+  const a2mLbl = a2mBps != null ? fmtByteRate(a2mBps) : (c1 || c2 ? 'measuring…' : '—');
+  const m2aSub = m2aBps != null ? `${fmtRate(m2aBps)} · Σ ${fmtBytes(m2aTotal)}` : `Σ ${fmtBytes(m2aTotal)}`;
+  const a2mSub = a2mBps != null ? `${fmtRate(a2mBps)} · Σ ${fmtBytes(a2mTotal)}` : `Σ ${fmtBytes(a2mTotal)}`;
+
+  const msiHost = sp1 ? (privacyMode ? 'spark-01' : sp1.hostname) : 'spark-01';
+  const asusHost = sp2 ? (privacyMode ? 'spark-02' : sp2.hostname) : 'spark-02';
+  const msiUp = !!(sp1 && sp1.online);
+  const asusUp = !!(sp2 && sp2.online);
+  const msiIps = c1 ? c1.ifaces.filter(i => i.state === 'up' && i.ip).map(i => privacyMode ? '10.x.x.x' : i.ip) : [];
+  const asusIps = c2 ? c2.ifaces.filter(i => i.state === 'up' && i.ip).map(i => privacyMode ? '10.x.x.x' : i.ip) : [];
+
+  const nodeCard = (x, title, host, ips, online, accent) => `
+    <rect x="${x + 2}" y="20" width="136" height="106" fill="var(--svg-shadow)" />
+    <rect x="${x}" y="18" width="136" height="106" fill="var(--well-2)" stroke="var(--frame)" stroke-width="1.2" />
+    <rect x="${x}" y="18" width="136" height="22" fill="${online ? accent : '#5c1919'}" stroke="var(--frame)" stroke-width="1" />
+    <circle cx="${x + 11}" cy="29" r="3.2" fill="${online ? '#34d399' : '#f87171'}" />
+    <text x="${x + 19}" y="32.5" fill="#f4f5f7" font-family="var(--sans)" font-size="10.5" font-weight="700">${esc(title)}</text>
+    <text x="${x + 68}" y="58" text-anchor="middle" fill="var(--text)" font-family="var(--mono)" font-size="10" font-weight="700">${esc(host)}</text>
+    <text x="${x + 68}" y="76" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="9">CX7 · ${ips.length} UP</text>
+    <text x="${x + 68}" y="94" text-anchor="middle" fill="var(--text-2)" font-family="var(--mono)" font-size="9">${esc(ips[0] || '—')}</text>
+    <text x="${x + 68}" y="109" text-anchor="middle" fill="var(--text-2)" font-family="var(--mono)" font-size="9">${esc(ips[1] || '')}</text>
+  `;
+
+  svg.innerHTML = `
+    ${nodeCard(8, 'MSI Spark (sp1)', msiHost, msiIps, msiUp, '#134e35')}
+    ${nodeCard(396, 'ASUS Spark (sp2)', asusHost, asusIps, asusUp, '#143d66')}
+    <line x1="146" y1="52" x2="386" y2="52" stroke="${m2aClr}" stroke-width="${m2aSt.w}" opacity="${m2aActive ? 1 : 0.45}" class="${m2aActive ? 'flow-anim' : ''}"${m2aSt.dur ? ` style="animation-duration:${m2aSt.dur};"` : ''} />
+    <polygon points="384,46 395,52 384,58" fill="${m2aClr}" opacity="${m2aActive ? 1 : 0.55}" />
+    <rect x="190" y="14" width="160" height="31" fill="var(--win-bg)" stroke="${m2aActive ? '#0d8a55' : 'var(--line)'}" stroke-width="1" />
+    <text x="270" y="27" text-anchor="middle" fill="#0d8a55" font-family="var(--mono)" font-size="10.5" font-weight="700">→ ${esc(m2aLbl)}</text>
+    <text x="270" y="39" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="8.6">${esc(m2aSub)}</text>
+    <text x="270" y="77" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="8.5" letter-spacing="0.06em">${upCount > 0 ? esc(`${upCount}× ${spdLabel} RoCEv2 / TCP`) : 'CX7 OFFLINE'}</text>
+    <line x1="154" y1="94" x2="394" y2="94" stroke="${a2mClr}" stroke-width="${a2mSt.w}" opacity="${a2mActive ? 1 : 0.45}" class="${a2mActive ? 'flow-anim-rev' : ''}"${a2mSt.dur ? ` style="animation-duration:${a2mSt.dur};"` : ''} />
+    <polygon points="156,88 145,94 156,100" fill="${a2mClr}" opacity="${a2mActive ? 1 : 0.55}" />
+    <rect x="190" y="102" width="160" height="31" fill="var(--win-bg)" stroke="${a2mActive ? '#1d4ed8' : 'var(--line)'}" stroke-width="1" />
+    <text x="270" y="115" text-anchor="middle" fill="#1d4ed8" font-family="var(--mono)" font-size="10.5" font-weight="700">← ${esc(a2mLbl)}</text>
+    <text x="270" y="127" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="8.6">${esc(a2mSub)}</text>
+  `;
+
+  const srcIfaces = (c1 && c1.ifaces) ? c1.ifaces : ((c2 && c2.ifaces) ? c2.ifaces : []);
+  const activeOrAll = srcIfaces.filter(i => i.state === 'up');
+  const shown = (activeOrAll.length ? activeOrAll : srcIfaces).slice().sort((a, b) => {
+    const pa = a.name.toLowerCase().startsWith('enp1s0') ? 0 : 1;
+    const pb = b.name.toLowerCase().startsWith('enp1s0') ? 0 : 1;
+    return pa !== pb ? pa - pb : a.name.localeCompare(b.name);
+  });
+  const peerMap = {};
+  if (c2 && c2.ifaces) c2.ifaces.forEach(i => { peerMap[i.name] = i; });
+  portsEl.innerHTML = shown.map(i => {
+    const peer = peerMap[i.name];
+    const up = i.state === 'up';
+    const spd = i.speed_mbps >= 1000 ? `${Math.round(i.speed_mbps / 1000)}G` : (i.speed_mbps > 0 ? `${i.speed_mbps}M` : 'DOWN');
+    const ipPair = privacyMode ? '10.x.x.x' : (i.ip && peer && peer.ip ? `${i.ip} ⇄ ${peer.ip}` : (i.ip || ''));
+    const tx = i.tx_bps != null ? fmtByteRate(i.tx_bps) : '—';
+    const rx = i.rx_bps != null ? fmtByteRate(i.rx_bps) : '—';
+    const arrowDir = (c1 && c1.ifaces === srcIfaces) ? `→ ${tx} · ← ${rx}` : `→ ${rx} · ← ${tx}`;
+    return `<span class="cx7-port-pill ${up ? '' : 'down'}"><span class="cx7-port-dot ${up ? 'up' : ''}"></span><strong>${esc(i.name)}</strong><span>${esc(spd)}</span>${ipPair ? `<span>${esc(ipPair)}</span>` : ''}${up ? `<span style="color:var(--text);margin-left:auto;">${esc(arrowDir)}</span>` : ''}</span>`;
+  }).join('') || `<span class="cx7-port-pill down">No CX7 interfaces reported yet</span>`;
 }
 
 function renderNodes(nodes) {
@@ -2823,6 +3116,45 @@ async function loadMetrics() {
       { name: 'MSI (sp1)', color: '#0d8a55', points: mk(s.sp1, r => r.mem_used_mib != null ? r.mem_used_mib / 1024 : null) },
       { name: 'ASUS (sp2)', color: '#1d4ed8', points: mk(s.sp2, r => r.mem_used_mib != null ? r.mem_used_mib / 1024 : null) },
     ], { minY: 0, maxY: 128, unit: 'GiB', fmtY: v => v.toFixed(0) + 'G', fmtVal: v => v.toFixed(1) + ' GiB' });
+
+    const hasSp1Tx = (s.sp1 || []).some(r => r.cx7_tx_bps != null);
+    const hasSp2Tx = (s.sp2 || []).some(r => r.cx7_tx_bps != null);
+    const m2aRaw = hasSp1Tx
+      ? mk(s.sp1, r => r.cx7_tx_bps)
+      : mk(s.sp2, r => r.cx7_rx_bps);
+    const a2mRaw = hasSp2Tx
+      ? mk(s.sp2, r => r.cx7_tx_bps)
+      : mk(s.sp1, r => r.cx7_rx_bps);
+    const allCx7 = [];
+    m2aRaw.forEach(p => { if (p.v != null && isFinite(p.v)) allCx7.push(p.v); });
+    a2mRaw.forEach(p => { if (p.v != null && isFinite(p.v)) allCx7.push(p.v); });
+    const peakBps = allCx7.length ? Math.max(...allCx7) : 0;
+    const peakM2a = Math.max(0, ...m2aRaw.filter(p => p.v != null && isFinite(p.v)).map(p => p.v));
+    const peakA2m = Math.max(0, ...a2mRaw.filter(p => p.v != null && isFinite(p.v)).map(p => p.v));
+    let scale = 1e6, unit = 'MB/s', minMax = 10;
+    if (peakBps >= 1e9) { scale = 1e9; unit = 'GB/s'; minMax = 1; }
+    else if (peakBps > 0 && peakBps < 1e6) { scale = 1e3; unit = 'kB/s'; minMax = 10; }
+    const fmtCx7Val = v => {
+      const bps = v * scale;
+      return `${fmtByteRate(bps)} (${fmtRate(bps)})`;
+    };
+    const statTxt = allCx7.length ? `pk ${fmtByteRate(peakBps)}` : unit;
+    drawMultiChart('chart-cx7', [
+      { name: 'MSI → ASUS', color: '#0d8a55', points: m2aRaw.map(p => ({ ts: p.ts, v: p.v != null ? p.v / scale : null })) },
+      { name: 'ASUS → MSI', color: '#1d4ed8', points: a2mRaw.map(p => ({ ts: p.ts, v: p.v != null ? p.v / scale : null })) },
+    ], {
+      minY: 0,
+      minMax,
+      unit,
+      statText: statTxt,
+      empty: 'Collecting CX7 samples…',
+      fmtY: v => v === 0 ? '0' : (v >= 10 ? v.toFixed(0) : v.toFixed(1)),
+      fmtVal: fmtCx7Val,
+    });
+    const elPk = document.getElementById('cx7-kpi-pk');
+    const elPkS = document.getElementById('cx7-kpi-pk-sub');
+    if (elPk) elPk.textContent = allCx7.length ? fmtByteRate(peakBps) : '—';
+    if (elPkS) elPkS.innerHTML = allCx7.length ? `→ ${esc(fmtByteRate(peakM2a))}<br>← ${esc(fmtByteRate(peakA2m))}` : `${sparkHours}h window`;
   } catch (e) {}
 }
 

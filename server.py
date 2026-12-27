@@ -417,7 +417,18 @@ REMOTE_PROBE_CMD = (
     "echo '===STUDIO_JOBS==='; "
     "curl -sS -m 2 http://127.0.0.1:7870/api/jobs 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); print(json.dumps(d[:6]))' 2>/dev/null || true; "
     "echo '===COMFY_INSTANCES==='; "
-    f"python3 -c 'import base64; exec(base64.b64decode(\"{COMFY_PROBE_B64}\"))' 2>/dev/null || true"
+    f"python3 -c 'import base64; exec(base64.b64decode(\"{COMFY_PROBE_B64}\"))' 2>/dev/null || true; "
+    "echo '===CX7==='; "
+    "for d in /sys/class/net/enp1s0f* /sys/class/net/enP2p1s0f*; do "
+    "[ -d \"$d\" ] || continue; "
+    "i=$(basename \"$d\"); "
+    "os=$(cat \"$d/operstate\" 2>/dev/null || echo unknown); "
+    "spd=$(cat \"$d/speed\" 2>/dev/null || echo -1); "
+    "rx=$(cat \"$d/statistics/rx_bytes\" 2>/dev/null || echo 0); "
+    "tx=$(cat \"$d/statistics/tx_bytes\" 2>/dev/null || echo 0); "
+    "ip4=$(ip -4 -o addr show dev \"$i\" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1); "
+    "echo \"$i $os $spd $rx $tx ${ip4:--}\"; "
+    "done"
 )
 
 SERVER_START_TS = time.time()
@@ -429,6 +440,7 @@ LLM_HISTORY: Dict[str, Deque[Dict[str, Any]]] = {
 }
 NODE_PATH_STATE: Dict[str, Dict[str, Any]] = {}
 NODE_CPU_PREV: Dict[str, Dict[str, Any]] = {}
+NODE_CX7_PREV: Dict[str, Dict[str, Any]] = {}
 LAST_POLL_TS: float = 0.0
 LAST_POLL_DURATION_MS: int = 0
 POLL_IN_PROGRESS = False
@@ -517,7 +529,11 @@ def init_db() -> None:
                 mem_used_mib REAL,
                 mem_avail_mib REAL,
                 swap_used_mib REAL,
-                disk_used_pct REAL
+                disk_used_pct REAL,
+                cx7_rx_bps REAL,
+                cx7_tx_bps REAL,
+                cx7_rx_bytes REAL,
+                cx7_tx_bytes REAL
             );
             CREATE INDEX IF NOT EXISTS idx_samples_node_ts ON samples(node_id, ts);
 
@@ -635,10 +651,17 @@ def init_db() -> None:
         ):
             if col_name not in cols:
                 conn.execute(f"ALTER TABLE vps_samples ADD COLUMN {col_name} {col_decl}")
-        # Migration for databases created before Spark CPU usage sampling existed
+        # Migration for databases created before Spark CPU / CX7 sampling existed
         sample_cols = {row["name"] for row in conn.execute("PRAGMA table_info(samples)").fetchall()}
-        if "cpu_pct" not in sample_cols:
-            conn.execute("ALTER TABLE samples ADD COLUMN cpu_pct REAL")
+        for col_name, col_decl in (
+            ("cpu_pct", "REAL"),
+            ("cx7_rx_bps", "REAL"),
+            ("cx7_tx_bps", "REAL"),
+            ("cx7_rx_bytes", "REAL"),
+            ("cx7_tx_bytes", "REAL"),
+        ):
+            if col_name not in sample_cols:
+                conn.execute(f"ALTER TABLE samples ADD COLUMN {col_name} {col_decl}")
     conn.close()
 
 
@@ -2085,6 +2108,7 @@ def poll_node(node: Dict[str, Any]) -> Dict[str, Any]:
         "workloads": [],
         "llm_metrics": None,
         "video_workflow": None,
+        "cx7": None,
     }
 
     stdout = ""
@@ -2192,6 +2216,81 @@ def poll_node(node: Dict[str, Any]) -> Dict[str, Any]:
                     if total > 0:
                         result["cpu_pct"] = round(max(0.0, min(100.0, 100.0 * (total - idle) / total)), 1)
         NODE_CPU_PREV[nid] = {"ts": now_f, "ticks": cpu_ticks}
+
+    cx7_ifaces: List[Dict[str, Any]] = []
+    cx7_cur_map: Dict[str, Tuple[int, int]] = {}
+    prev_cx7 = NODE_CX7_PREV.get(nid)
+    dt_cx7 = (now_f - prev_cx7.get("ts", 0.0)) if prev_cx7 else 0.0
+    prev_if_map = (prev_cx7.get("ifaces") or {}) if prev_cx7 else {}
+    total_rx_bytes = 0
+    total_tx_bytes = 0
+    total_rx_bps = 0.0
+    total_tx_bps = 0.0
+    have_any_bps = False
+    up_count = 0
+    max_speed_mbps = 0
+    total_speed_mbps = 0
+    for line in sec.get("CX7", []):
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        ifname = parts[0].strip()
+        ifstate = parts[1].strip().lower()
+        try:
+            spd = int(parts[2])
+        except ValueError:
+            spd = 0
+        if spd < 0:
+            spd = 0
+        try:
+            rx_b = int(parts[3])
+            tx_b = int(parts[4])
+        except ValueError:
+            continue
+        ip4 = "" if len(parts) < 6 or parts[5] == "-" else parts[5].strip()
+        cx7_cur_map[ifname] = (rx_b, tx_b)
+        rx_bps: Optional[float] = None
+        tx_bps: Optional[float] = None
+        if 0.0 < dt_cx7 <= 900.0 and ifname in prev_if_map:
+            prx, ptx = prev_if_map[ifname]
+            if rx_b >= prx and tx_b >= ptx:
+                rx_bps = round((rx_b - prx) / dt_cx7, 1)
+                tx_bps = round((tx_b - ptx) / dt_cx7, 1)
+                total_rx_bps += rx_bps
+                total_tx_bps += tx_bps
+                have_any_bps = True
+        total_rx_bytes += rx_b
+        total_tx_bytes += tx_b
+        if ifstate == "up":
+            up_count += 1
+            if spd > max_speed_mbps:
+                max_speed_mbps = spd
+            total_speed_mbps += spd
+        cx7_ifaces.append(
+            {
+                "name": ifname,
+                "state": ifstate,
+                "speed_mbps": spd,
+                "ip": ip4,
+                "rx_bytes": rx_b,
+                "tx_bytes": tx_b,
+                "rx_bps": rx_bps,
+                "tx_bps": tx_bps,
+            }
+        )
+    if cx7_ifaces:
+        cx7_ifaces.sort(key=lambda x: x["name"])
+        NODE_CX7_PREV[nid] = {"ts": now_f, "ifaces": cx7_cur_map}
+        result["cx7"] = {
+            "ifaces": cx7_ifaces,
+            "up_count": up_count,
+            "max_speed_mbps": max_speed_mbps,
+            "total_speed_mbps": total_speed_mbps,
+            "rx_bytes": total_rx_bytes,
+            "tx_bytes": total_tx_bytes,
+            "rx_bps": round(total_rx_bps, 1) if have_any_bps else None,
+            "tx_bps": round(total_tx_bps, 1) if have_any_bps else None,
+        }
 
     containers: List[Dict[str, Any]] = []
     for line in sec.get("DOCKER", []):
@@ -2924,13 +3023,15 @@ def persist_poll_results(results: List[Dict[str, Any]]) -> None:
     conn = get_db()
     with conn:
         for r in results:
+            cx7 = r.get("cx7") or {}
             conn.execute(
                 """
                 INSERT INTO samples (
                     ts, node_id, online, gpu_temp, gpu_util, gpu_power, gpu_clock,
                     gpu_mem_mib, cpu_temp, cpu_pct, load_1m, mem_total_mib, mem_used_mib,
-                    mem_avail_mib, swap_used_mib, disk_used_pct
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    mem_avail_mib, swap_used_mib, disk_used_pct,
+                    cx7_rx_bps, cx7_tx_bps, cx7_rx_bytes, cx7_tx_bytes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     r["ts"],
@@ -2949,6 +3050,10 @@ def persist_poll_results(results: List[Dict[str, Any]]) -> None:
                     r["memory"]["avail_mib"],
                     r["memory"]["swap_used_mib"],
                     r["disk"]["used_pct"],
+                    cx7.get("rx_bps"),
+                    cx7.get("tx_bps"),
+                    cx7.get("rx_bytes"),
+                    cx7.get("tx_bytes"),
                 ),
             )
 
@@ -3075,6 +3180,7 @@ def rebuild_overview_cache() -> None:
                     "workloads": [],
                     "llm_metrics": None,
                     "video_workflow": None,
+                    "cx7": None,
                 }
             )
     payload = {
@@ -3304,7 +3410,8 @@ class SparkMonitorHandler(BaseHTTPRequestHandler):
                 rows = conn.execute(
                     """
                     SELECT ts, online, gpu_temp, gpu_util, gpu_power, gpu_mem_mib,
-                           cpu_temp, cpu_pct, load_1m, mem_total_mib, mem_used_mib
+                           cpu_temp, cpu_pct, load_1m, mem_total_mib, mem_used_mib,
+                           cx7_rx_bps, cx7_tx_bps, cx7_rx_bytes, cx7_tx_bytes
                     FROM samples
                     WHERE node_id = ? AND ts >= ?
                     ORDER BY ts ASC
