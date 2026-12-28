@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Monitor All (formerly DGX Spark Monitor) - Lightweight NAS/Linux-hosted monitor, experiment history, and schedule server.
+DGX Spark Monitor - Lightweight NAS/Linux-hosted monitor, experiment history, and schedule server.
 Zero external dependencies (Python 3.8+ standard library + SQLite3).
-Polls NVIDIA DGX Spark nodes, a VPS, and an ASUS router over SSH (LAN with automatic Tailscale failover for Sparks).
+Polls NVIDIA DGX Spark nodes over multiplexed SSH (LAN with automatic Tailscale failover).
 """
 
 import base64
@@ -393,6 +393,1454 @@ print(json.dumps(instances, ensure_ascii=False))
 '''
 COMFY_PROBE_B64 = base64.b64encode(COMFY_PROBE_PY.encode("utf-8")).decode("ascii")
 
+# --- FITQ 2.0 Quantization Pipeline Probe (read-only, zero SSHFS overhead) ---
+FITQ_CFG: Dict[str, Any] = CFG.get("fitq") if isinstance(CFG.get("fitq"), dict) else {}
+FITQ_WORK_DIR = str(FITQ_CFG.get("work_dir", "~/fitq_workspace/work/dsv41_run"))
+FITQ_OUT_DIR = str(FITQ_CFG.get("out_dir", "~/fitq_workspace/out/dsv41_run"))
+FITQ_BACKUP_MATCH = str(FITQ_CFG.get("backup_match", "fitq2-"))
+FITQ_LEAD_HOST = str(FITQ_CFG.get("lead_hostname") or (NODES[0].get("hostname") if len(NODES) > 0 else "spark-01"))
+FITQ_WORKER_HOST = str(FITQ_CFG.get("worker_hostname") or (NODES[1].get("hostname") if len(NODES) > 1 else "spark-02"))
+
+FITQ_PROC_PY = r"""
+import json, os, re, subprocess
+
+out = {"tmux": [], "procs": []}
+try:
+    r = subprocess.run(["tmux", "ls", "-F", "#{session_name}|#{session_created}|#{session_windows}"],
+                       capture_output=True, text=True, timeout=2)
+    if r.returncode == 0:
+        for line in r.stdout.splitlines():
+            parts = line.split("|")
+            if parts and parts[0].startswith("fitq"):
+                out["tmux"].append({
+                    "name": parts[0],
+                    "created_ts": int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None,
+                    "windows": int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 1,
+                })
+except Exception:
+    pass
+
+try:
+    r = subprocess.run(["ps", "-eo", "pid,pcpu,pmem,etimes,args", "--no-headers"],
+                       capture_output=True, text=True, timeout=2)
+    if r.returncode == 0:
+        for line in r.stdout.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            if not any(k in s for k in ("fitq.budget.", "fitq.convert.", "fitq.text.", "fitq verify", "fitq eval")):
+                if not ("rsync" in s and ("__FITQ_RUN_NAME__" in s or "__FITQ_BACKUP_MATCH__" in s)):
+                    continue
+            if "grep" in s or "python3 -c" in s:
+                continue
+            parts = s.split(None, 4)
+            if len(parts) < 5 or not parts[0].isdigit():
+                continue
+            pid = int(parts[0])
+            cmd = parts[4]
+            mod = "fitq"
+            for m in ("fitq.budget.fisher_sens", "fitq.budget.automap", "fitq.budget.fisher_hout",
+                      "fitq.text.personal_blend", "fitq.text.ingest", "fitq.convert.driver",
+                      "fitq verify", "fitq eval"):
+                if m in cmd:
+                    mod = m
+                    break
+            if mod == "fitq" and "rsync" in cmd:
+                mod = "rsync_backup"
+            shard_idx = None
+            num_shards = None
+            shard_spec = None
+            ms_sh = re.search(r"--shard(?:=|\s+)(\d+)/(\d+)", cmd) if "fitq eval" in cmd else None
+            if ms_sh:
+                shard_idx = int(ms_sh.group(1))
+                num_shards = int(ms_sh.group(2))
+                shard_spec = f"{shard_idx}/{num_shards}"
+            role = "worker" if ("--worker" in cmd or (shard_idx is not None and shard_idx > 0)) else (
+                "lead" if ("--expert-workers" in cmd or (shard_idx == 0 and num_shards)) else "standalone"
+            )
+            info = {
+                "pid": pid,
+                "cpu_pct": float(parts[1]) if parts[1] else 0.0,
+                "mem_pct": float(parts[2]) if parts[2] else 0.0,
+                "elapsed_s": int(parts[3]) if parts[3].isdigit() else 0,
+                "module": mod,
+                "role": role,
+                "shard_idx": shard_idx,
+                "num_shards": num_shards,
+                "shard_spec": shard_spec,
+                "vm_rss_kb": None,
+                "vm_hwm_kb": None,
+                "vm_swap_kb": None,
+                "io": None,
+                "open_shards": None,
+            }
+            try:
+                with open(f"/proc/{pid}/status", "r") as sf:
+                    for sl in sf:
+                        if sl.startswith("VmRSS:"):
+                            info["vm_rss_kb"] = int(sl.split()[1])
+                        elif sl.startswith("VmHWM:"):
+                            info["vm_hwm_kb"] = int(sl.split()[1])
+                        elif sl.startswith("VmSwap:"):
+                            info["vm_swap_kb"] = int(sl.split()[1])
+            except Exception:
+                pass
+            if mod in ("fitq eval", "fitq verify", "rsync_backup"):
+                try:
+                    io_map = {}
+                    with open(f"/proc/{pid}/io", "r") as iof:
+                        for sl in iof:
+                            k, _, v = sl.partition(":")
+                            k = k.strip()
+                            v = v.strip()
+                            if k in ("rchar", "wchar", "read_bytes", "write_bytes") and v.isdigit():
+                                io_map[k] = int(v)
+                    if io_map:
+                        info["io"] = io_map
+                except Exception:
+                    pass
+                if mod == "fitq eval":
+                    try:
+                        s_nums = set()
+                        for fd in os.listdir(f"/proc/{pid}/fd"):
+                            try:
+                                tgt = os.readlink(f"/proc/{pid}/fd/{fd}")
+                                if tgt.endswith(".safetensors"):
+                                    bn = os.path.basename(tgt)
+                                    # model-00029-of-00060.safetensors
+                                    if bn.startswith("model-") and "-of-" in bn:
+                                        num_s = bn.split("-", 2)[1]
+                                        if num_s.isdigit():
+                                            s_nums.add(int(num_s))
+                            except Exception:
+                                pass
+                        if s_nums:
+                            info["open_shards"] = {
+                                "count": len(s_nums),
+                                "min": min(s_nums),
+                                "max": max(s_nums),
+                            }
+                    except Exception:
+                        pass
+            out["procs"].append(info)
+except Exception:
+    pass
+
+print(json.dumps(out, ensure_ascii=False))
+"""
+FITQ_PROC_PY_RENDERED = (
+    FITQ_PROC_PY
+    .replace("__FITQ_RUN_NAME__", os.path.basename(FITQ_WORK_DIR.rstrip("/")))
+    .replace("__FITQ_BACKUP_MATCH__", FITQ_BACKUP_MATCH)
+)
+FITQ_PROC_B64 = base64.b64encode(FITQ_PROC_PY_RENDERED.encode("utf-8")).decode("ascii")
+
+FITQ_WORK_PY = r"""
+import json, os, re, glob, datetime
+
+WORK = os.path.expanduser(__FITQ_WORK_DIR__)
+OUT = os.path.expanduser(__FITQ_OUT_DIR__)
+
+# Guard: NEVER traverse SSHFS/FUSE mount (only run on host owning local NVMe).
+is_remote_fs = False
+try:
+    with open("/proc/mounts", "r") as mf:
+        for line in mf:
+            parts = line.split()
+            if len(parts) >= 3 and parts[1] in (os.path.expanduser("~/fitq_workspace"), WORK):
+                if "sshfs" in parts[2] or "fuse" in parts[2]:
+                    is_remote_fs = True
+                    break
+except Exception:
+    pass
+
+if is_remote_fs or not os.path.isdir(WORK):
+    print("{}")
+    raise SystemExit(0)
+
+def read_json(path, max_bytes=200000):
+    try:
+        if not os.path.isfile(path):
+            return None
+        if os.path.getsize(path) > max_bytes:
+            return {"_truncated": True, "_size": os.path.getsize(path)}
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+def read_exit(path):
+    try:
+        if not os.path.isfile(path):
+            return None
+        txt = open(path, "r", encoding="utf-8", errors="replace").read().strip()
+        return int(txt) if re.match(r"^-?\d+$", txt) else txt
+    except Exception:
+        return None
+
+def parse_iso_ts(s):
+    try:
+        return int(datetime.datetime.fromisoformat(s).timestamp())
+    except Exception:
+        return None
+
+def stat_dir_shallow(path):
+    cnt = 0
+    total = 0
+    latest_mtime = 0
+    if not os.path.isdir(path):
+        return {"exists": False, "count": 0, "bytes": 0, "latest_mtime": 0}
+    try:
+        with os.scandir(path) as it:
+            for e in it:
+                try:
+                    if e.is_file(follow_symlinks=False):
+                        st = e.stat(follow_symlinks=False)
+                        cnt += 1
+                        total += st.st_size
+                        if st.st_mtime > latest_mtime:
+                            latest_mtime = int(st.st_mtime)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return {"exists": True, "count": cnt, "bytes": total, "latest_mtime": latest_mtime}
+
+def parse_sens_log(log_path):
+    res = {
+        "exists": False, "size": 0, "mtime": 0, "start_iso": None, "start_ts": None,
+        "resume_start_iso": None, "resume_start_ts": None, "session_idx": 0,
+        "end_iso": None, "end_rc": None, "config": {}, "chunks": [],
+        "total_rows": None, "total_chunks": None, "chunk_rows": None, "layers": 40, "probes": None,
+        "offload_total": 0, "offload_cur_visits": 0, "offload_cur_seq": [],
+        "warnings": [], "saved": [], "errors": [], "tail": [],
+    }
+    if not os.path.isfile(log_path):
+        return res
+    st = os.stat(log_path)
+    res["exists"] = True
+    res["size"] = st.st_size
+    res["mtime"] = int(st.st_mtime)
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except Exception:
+        return res
+
+    re_start = re.compile(r"^\[start\]\s+(\S+)")
+    re_end = re.compile(r"^\[end\]\s+(\S+)\s+rc=(-?\d+)")
+    re_cfg = re.compile(r"\[fitq fisher_sens\]\s+\S+\s+start:\s+(\d+)\s+rows\s+x\s+(\d+)\s+tok,\s+(\d+)\s+chunks\s+\(chunk_rows=(\d+),\s+fwd_bs=(\d+),\s+bwd_bs=(\d+),\s+A=(\d+),\s+P=(\d+),\s+act_spill=(\w+),\s+g_cur=(\w+)\)")
+    re_chunk = re.compile(r"\[fitq fisher_sens\]\s+\S+\s+chunk\s+(\d+)/(\d+)\s+\(rows\s+(\d+)\.\.(\d+)/(\d+),\s+Sc=(\d+)\):\s+fwd=([\d.]+)s\s+head=([\d.]+)s\s+bwd=([\d.]+)s\s+elapsed=([\d.]+)s")
+    re_offload = re.compile(r"\[offload-experts\]\s+layer\s+(\d+):")
+    re_warn = re.compile(r"\[fitq fisher_hout\]\s+WARNING:\s+L(\d+)\s+clamped\s+(\d+)/(\d+).*?max\s+([\d.]+)x\s+across\s+(\d+)")
+    re_warn_tot = re.compile(r"\[fitq fisher_hout\]\s+WARNING:\s+clamped\s+(\d+)/(\d+)")
+
+    cur_seq = []
+    filtered_tail = []
+    sess_idx = 0
+    seen_r1 = set()
+    for line in lines:
+        m = re_start.match(line)
+        if m:
+            sess_idx += 1
+            res["session_idx"] = sess_idx
+            ts_val = parse_iso_ts(m.group(1))
+            if res["start_iso"] is None:
+                res["start_iso"] = m.group(1)
+                res["start_ts"] = ts_val
+            res["resume_start_iso"] = m.group(1)
+            res["resume_start_ts"] = ts_val
+            res["end_iso"] = None
+            res["end_rc"] = None
+            cur_seq = []
+            filtered_tail.append(line)
+            continue
+        m = re_end.match(line)
+        if m:
+            res["end_iso"] = m.group(1)
+            res["end_ts"] = parse_iso_ts(m.group(1))
+            res["end_rc"] = int(m.group(2))
+            filtered_tail.append(line)
+            continue
+        m = re_cfg.search(line)
+        if m:
+            tot_rows = int(m.group(1))
+            ch_rows = max(1, int(m.group(4)))
+            tot_chunks = (tot_rows + ch_rows - 1) // ch_rows
+            res["total_rows"] = tot_rows
+            res["total_chunks"] = tot_chunks
+            res["chunk_rows"] = ch_rows
+            res["layers"] = int(m.group(7))
+            res["probes"] = int(m.group(8))
+            res["config"] = {
+                "rows": tot_rows, "tokens": int(m.group(2)),
+                "chunks": tot_chunks, "chunk_rows": ch_rows,
+                "fwd_bs": int(m.group(5)), "bwd_bs": int(m.group(6)),
+                "layers": int(m.group(7)), "probes": int(m.group(8)),
+                "act_spill": m.group(9), "g_cur": m.group(10),
+            }
+            filtered_tail.append(line)
+            continue
+        m = re_chunk.search(line)
+        if m:
+            r0, r1, tot_rows = int(m.group(3)), int(m.group(4)), int(m.group(5))
+            ch_rows = max(1, int(res.get("chunk_rows") or max(1, r1 - r0)))
+            tot_ch = (tot_rows + ch_rows - 1) // ch_rows
+            g_idx = (r1 + ch_rows - 1) // ch_rows
+            ch_rec = {
+                "idx": g_idx, "total": tot_ch,
+                "r0": r0, "r1": r1, "rows": tot_rows,
+                "sc": int(m.group(6)), "fwd_s": float(m.group(7)),
+                "head_s": float(m.group(8)), "bwd_s": float(m.group(9)),
+                "elapsed_s": float(m.group(10)), "session": sess_idx,
+            }
+            if r1 in seen_r1:
+                res["chunks"] = [c for c in res["chunks"] if c.get("r1") != r1]
+            seen_r1.add(r1)
+            res["chunks"].append(ch_rec)
+            cur_seq = []
+            filtered_tail.append(line)
+            continue
+        m = re_offload.search(line)
+        if m:
+            res["offload_total"] += 1
+            cur_seq.append(int(m.group(1)))
+            continue
+        m = re_warn.search(line)
+        if m:
+            res["warnings"].append({
+                "layer": int(m.group(1)), "clamped": int(m.group(2)),
+                "total": int(m.group(3)), "max_ratio": float(m.group(4)),
+                "linears": int(m.group(5)), "chunk_idx": len(res["chunks"]) + 1,
+                "raw": line[:200],
+            })
+            filtered_tail.append(line)
+            continue
+        if re_warn_tot.search(line) or "[fitq fisher_sens] saved " in line or "merged " in line:
+            if "saved " in line:
+                res["saved"].append(line[:220])
+            filtered_tail.append(line)
+            continue
+        if any(k in line for k in ("Traceback", "OutOfMemory", "OOM", "RuntimeError", "NV_ERR", "Killed", "ERROR")):
+            res["errors"].append(line[:220])
+            filtered_tail.append(line)
+            continue
+        if line.strip() and not line.startswith("[offload-experts]"):
+            filtered_tail.append(line[:220])
+
+    res["offload_cur_visits"] = len(cur_seq)
+    res["offload_cur_seq"] = cur_seq[-85:]
+    # Include last 3 raw lines (even offload) if filtered tail is sparse
+    tail_out = filtered_tail[-22:]
+    if lines:
+        for rl in lines[-3:]:
+            if rl.startswith("[offload-experts]") and rl not in tail_out:
+                tail_out.append(rl[:220])
+    res["tail"] = tail_out[-25:]
+    return res
+
+def parse_carry_dir(path):
+    res = {"exists": False, "count": 0, "bytes": 0, "tag": None, "layers_done": [],
+           "latest_layer": None, "latest_mtime": 0, "median_bwd_s": None, "points": []}
+    if not os.path.isdir(path):
+        return res
+    res["exists"] = True
+    re_c = re.compile(r"^(r\d+)(?:_loop\d+)?_layer(\d+)\.pt$")
+    by_tag = {}
+    try:
+        with os.scandir(path) as it:
+            for e in it:
+                try:
+                    if not e.is_file(follow_symlinks=False):
+                        continue
+                    m = re_c.match(e.name)
+                    st = e.stat(follow_symlinks=False)
+                    res["bytes"] += st.st_size
+                    if m:
+                        tag = m.group(1)
+                        li = int(m.group(2))
+                        by_tag.setdefault(tag, []).append((li, st.st_mtime, st.st_size))
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    if not by_tag:
+        return res
+    # Pick highest r<N> tag (active chunk)
+    best_tag = max(by_tag.keys(), key=lambda t: int(t[1:]) if t[1:].isdigit() else 0)
+    items = sorted(by_tag[best_tag], key=lambda x: x[1])
+    res["tag"] = best_tag
+    res["count"] = len(items)
+    res["layers_done"] = sorted({x[0] for x in items})
+    res["latest_layer"] = items[-1][0]
+    res["latest_mtime"] = int(items[-1][1])
+    # Compute median delta between consecutive backward layer saves (exclude outliers)
+    deltas = []
+    for i in range(1, len(items)):
+        dt = items[i][1] - items[i - 1][1]
+        if 5.0 < dt < 3600.0:
+            deltas.append(dt)
+    if deltas:
+        deltas.sort()
+        mid = len(deltas) // 2
+        res["median_bwd_s"] = round(deltas[mid] if len(deltas) % 2 else (deltas[mid - 1] + deltas[mid]) / 2.0, 1)
+    return res
+
+def parse_generic_log(path, max_lines=22):
+    if not os.path.isfile(path):
+        return {"exists": False, "mtime": 0, "size": 0, "tail": [], "errors": []}
+    st = os.stat(path)
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except Exception:
+        return {"exists": True, "mtime": int(st.st_mtime), "size": st.st_size, "tail": [], "errors": []}
+    errs = [l[:220] for l in lines[-300:] if any(k in l for k in ("Traceback", "OOM", "OutOfMemory", "RuntimeError", "Killed", "ERROR"))]
+    return {
+        "exists": True, "mtime": int(st.st_mtime), "size": st.st_size,
+        "tail": [l[:220] for l in lines[-max_lines:]], "errors": errs[-10:],
+    }
+
+def sens_out_info(sens_dir):
+    info = {"exists": os.path.isdir(sens_dir), "json_files": [], "ckpts": [], "act_spill": {"exists": False, "count": 0, "bytes": 0}}
+    if not info["exists"]:
+        return info
+    try:
+        with os.scandir(sens_dir) as it:
+            for e in it:
+                try:
+                    if e.is_dir(follow_symlinks=False) and e.name.startswith(".act_spill_"):
+                        info["act_spill"] = stat_dir_shallow(e.path)
+                    elif e.is_file(follow_symlinks=False):
+                        st = e.stat(follow_symlinks=False)
+                        if e.name.endswith(".json"):
+                            info["json_files"].append({"name": e.name, "bytes": st.st_size, "mtime": int(st.st_mtime)})
+                        elif "ckpt" in e.name or e.name.endswith(".pt"):
+                            info["ckpts"].append({"name": e.name, "bytes": st.st_size, "mtime": int(st.st_mtime)})
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return info
+
+# Disk free on workspace filesystem
+disk = {"free_gb": None, "total_gb": None, "used_pct": None}
+try:
+    sv = os.statvfs(WORK)
+    tot = sv.f_frsize * sv.f_blocks
+    avail = sv.f_frsize * sv.f_bavail
+    used = tot - avail
+    if tot > 0:
+        disk = {
+            "free_gb": round(avail / (1024 ** 3), 1),
+            "total_gb": round(tot / (1024 ** 3), 1),
+            "used_pct": round(used * 100.0 / tot, 1),
+        }
+except Exception:
+    pass
+
+# Phase 1: Calibration ingest
+def calib_summary(subdir):
+    d = os.path.join(WORK, subdir)
+    m = read_json(os.path.join(d, "manifest.json"), max_bytes=2000000)
+    if not m or m.get("_truncated"):
+        # fallback partial regex read if manifest is huge (>2MB)
+        mp = os.path.join(d, "manifest.json")
+        if os.path.isfile(mp):
+            try:
+                head = open(mp, "r", encoding="utf-8", errors="replace").read(4096)
+                at = re.search(r'"active_tokens"\s*:\s*(\d+)', head)
+                br = re.search(r'"base_rows"\s*:\s*(\d+)', head)
+                rw = re.search(r'"rows"\s*:\s*(\d+)', head)
+                ds = re.search(r'"base_distinct_sessions"\s*:\s*(\d+)', head)
+                return {
+                    "exists": True,
+                    "rows": int(rw.group(1)) if rw else (int(br.group(1)) if br else None),
+                    "base_rows": int(br.group(1)) if br else None,
+                    "active_tokens": int(at.group(1)) if at else None,
+                    "distinct_sessions": int(ds.group(1)) if ds else None,
+                }
+            except Exception:
+                pass
+        return {"exists": False}
+    tok_meta = (m.get("files") or {}).get("tokens.pt") or {}
+    return {
+        "exists": True,
+        "rows": m.get("rows") or tok_meta.get("rows") or m.get("base_rows"),
+        "base_rows": m.get("base_rows"),
+        "active_tokens": m.get("active_tokens"),
+        "distinct_sessions": m.get("base_distinct_sessions"),
+        "domains": m.get("active_tokens_by_domain") or {},
+    }
+
+# Phase 2 merge
+plan_res = read_json(os.path.join(WORK, "plan_map_result.json"))
+width_map_exists = os.path.isfile(os.path.join(WORK, "auto_width_map.json"))
+width_map_size = os.path.getsize(os.path.join(WORK, "auto_width_map.json")) if width_map_exists else 0
+blend_calib = calib_summary("calib_personal_blend")
+hout_merged_manifest = read_json(os.path.join(WORK, "hout", "manifest.json"))
+
+# Phase 3 convert (read-only, zero traversal of capture/*.spill/*.pt)
+def parse_convert_log(path, max_lines=32):
+    res = {
+        "exists": False, "mtime": 0, "size": 0,
+        "first_start_iso": None, "first_start_ts": None, "restarts": 0,
+        "start_iso": None, "start_ts": None, "end_iso": None, "end_rc": None,
+        "elapsed_s": None, "role": None, "width_map_summary": None,
+        "valid_mask_line": None, "long_ctx_line": None, "below_3b_line": None,
+        "captures": {}, "open_chunks_max": {}, "open_chunks_last": {},
+        "dense_shards": {}, "dense_last": None, "layer_captured": {},
+        "layers_rounded": {},
+        "last_activity": None, "last_ts_s": None, "errors": [], "prev_errors": 0, "tail": [],
+    }
+    if not os.path.isfile(path):
+        return res
+    st = os.stat(path)
+    res["exists"] = True
+    res["mtime"] = int(st.st_mtime)
+    res["size"] = st.st_size
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except Exception:
+        return res
+
+    re_start = re.compile(r"^\[start\]\s+(\S+)")
+    re_end = re.compile(r"^\[end\]\s+(\S+)\s+rc=(-?\d+)")
+    re_ts = re.compile(r"^\[\s*([\d.]+)s\]\s*(.*)$")
+    re_slice = re.compile(r"(lead|worker):\s+L(\d+)\s+capture slice\s+(\d+)/(\d+):.*?in\s+([\d.]+)s")
+    re_cap_done = re.compile(r"layer\s+(\d+):\s+captured in\s+(\d+)\s+slices in\s+([\d.]+)s(?:,\s+merged in\s+([\d.]+)s)?")
+    re_cap_single = re.compile(r"layer\s+(\d+):\s+captured in\s+([\d.]+)s,\s+open layers")
+    re_open_ex = re.compile(r"(lead|worker):\s+L(\d+),\s+(\d+)\s+open expert chunks")
+    re_dense = re.compile(r"(lead|worker):\s+L(\d+)\s+dense shard\s+(\S+)\s+\(([^)]+)\)\s+([\d.]+)s")
+    re_rounded = re.compile(r"layers\.(\d+)\.:\s+(\d+)\s+experts rounded\s*(?:\((.+)\))?")
+    re_route = re.compile(r"layer\s+(\d+):\s+base rows route\s+(\d+)\s+expert-tokens;\s+per expert min\s+(\d+)\s+median\s+(\d+)\s+max\s+(\d+),\s+(\d+)\s+experts without")
+
+    seen_starts = 0
+    dense_seen = {}
+    for line in lines:
+        m = re_start.match(line)
+        if m:
+            seen_starts += 1
+            s_iso = m.group(1)
+            s_ts = parse_iso_ts(s_iso)
+            if res["first_start_iso"] is None:
+                res["first_start_iso"] = s_iso
+                res["first_start_ts"] = s_ts
+            else:
+                res["restarts"] += 1
+                res["prev_errors"] += len(res["errors"])
+            res["start_iso"] = s_iso
+            res["start_ts"] = s_ts
+            res["end_iso"] = None
+            res["end_rc"] = None
+            res["elapsed_s"] = None
+            res["last_ts_s"] = None
+            res["errors"] = []
+            res["last_activity"] = None
+            res["open_chunks_last"] = {}
+            continue
+        m = re_end.match(line)
+        if m:
+            res["end_iso"] = m.group(1)
+            res["end_rc"] = int(m.group(2))
+            continue
+        mt = re_ts.match(line)
+        body = line
+        if mt:
+            res["last_ts_s"] = float(mt.group(1))
+            res["elapsed_s"] = float(mt.group(1))
+            body = mt.group(2)
+        if "width map:" in body:
+            res["width_map_summary"] = body[:520]
+        elif "valid_mask:" in body:
+            res["valid_mask_line"] = body[:240]
+        elif "long_context calibration pass:" in body:
+            res["long_ctx_line"] = body[:240]
+        elif "< 3-bit weights in this run:" in body:
+            res["below_3b_line"] = body[:140]
+        m = re_slice.search(body)
+        if m:
+            res["role"] = m.group(1)
+            lk = str(int(m.group(2)))
+            sl_idx = int(m.group(3))
+            ent = res["captures"].setdefault(lk, {"slices": [], "total_slices": int(m.group(4))})
+            ent["total_slices"] = int(m.group(4))
+            sl_rec = {"idx": sl_idx, "host_role": m.group(1), "sec": float(m.group(5))}
+            ent["slices"] = [x for x in ent["slices"] if x.get("idx") != sl_idx] + [sl_rec]
+            ent["slices"].sort(key=lambda x: x["idx"])
+            res["last_activity"] = body[:180]
+            continue
+        m = re_cap_done.search(body)
+        if m:
+            lk = str(int(m.group(1)))
+            prev = res["layer_captured"].get(lk) or {}
+            prev.update({
+                "slices": int(m.group(2)),
+                "sec": float(m.group(3)),
+                "merge_s": float(m.group(4)) if m.group(4) else None,
+            })
+            res["layer_captured"][lk] = prev
+            res["last_activity"] = body[:180]
+            continue
+        m = re_cap_single.search(body)
+        if m:
+            lk = str(int(m.group(1)))
+            res["layer_captured"].setdefault(lk, {})["total_sec"] = float(m.group(2))
+            res["last_activity"] = body[:180]
+            continue
+        m = re_route.search(body)
+        if m:
+            lk = str(int(m.group(1)))
+            res["layer_captured"].setdefault(lk, {})["route_tokens"] = int(m.group(2))
+            res["layer_captured"][lk]["route_min"] = int(m.group(3))
+            res["layer_captured"][lk]["route_med"] = int(m.group(4))
+            res["layer_captured"][lk]["route_max"] = int(m.group(5))
+            res["layer_captured"][lk]["route_zero"] = int(m.group(6))
+            continue
+        m = re_open_ex.search(body)
+        if m:
+            res["role"] = m.group(1)
+            lk = str(int(m.group(2)))
+            n_open = int(m.group(3))
+            res["open_chunks_last"][lk] = n_open
+            if n_open > res["open_chunks_max"].get(lk, 0):
+                res["open_chunks_max"][lk] = n_open
+            res["last_activity"] = body[:180]
+            continue
+        m = re_dense.search(body)
+        if m:
+            res["role"] = m.group(1)
+            lk = str(int(m.group(2)))
+            tag = m.group(3)
+            dense_seen.setdefault(lk, set()).add(tag)
+            res["dense_shards"][lk] = len(dense_seen[lk])
+            res["dense_last"] = {"layer": int(m.group(2)), "tag": tag, "name": m.group(4), "sec": float(m.group(5)), "host_role": m.group(1)}
+            res["last_activity"] = body[:180]
+            continue
+        m = re_rounded.search(body)
+        if m:
+            lk = str(int(m.group(1)))
+            res["layers_rounded"][lk] = {"experts": int(m.group(2)), "mode": (m.group(3) or "").strip()}
+            res["last_activity"] = body[:180]
+            continue
+        if any(k in body for k in ("Traceback", "OOM", "OutOfMemory", "RuntimeError", "Killed", "ERROR", "NV_ERR")):
+            res["errors"].append(body[:220])
+        if body.strip() and not body.startswith("==="):
+            res["last_activity"] = body[:180]
+
+    res["errors"] = res["errors"][-12:]
+    res["tail"] = [l[:220] for l in lines[-max_lines:]]
+    return res
+
+def read_driver_work(dw_dir):
+    out = {
+        "exists": os.path.isdir(dw_dir),
+        "state": None, "clock": None, "elastic": None,
+        "workers": [], "layers_assembled": [], "layer_parts": {},
+        "mtp_assembled": False, "head_done": False,
+        "capture_dirs": [],
+    }
+    if not out["exists"]:
+        return out
+
+    # state.json can exceed 1.8 MB because coverage[*].experts holds per-expert arrays.
+    st_raw = read_json(os.path.join(dw_dir, "state.json"), max_bytes=16000000)
+    if isinstance(st_raw, dict) and not st_raw.get("_truncated"):
+        cov_sum = {}
+        for lk, cv in (st_raw.get("coverage") or {}).items():
+            if isinstance(cv, dict):
+                cov_sum[str(lk)] = {
+                    "N": cv.get("N"),
+                    "below_before": cv.get("below_before"),
+                    "below_after": cv.get("below_after"),
+                    "zero_after": cv.get("zero_after"),
+                    "min_n": cv.get("min_n"),
+                    "tokens_base": cv.get("tokens_base"),
+                    "tokens_topup": cv.get("tokens_topup"),
+                }
+        hout_man = ((st_raw.get("hout") or {}).get("manifest")) if isinstance(st_raw.get("hout"), dict) else None
+        out["state"] = {
+            "phase": st_raw.get("phase"),
+            "next": st_raw.get("next"),
+            "head_done": bool(st_raw.get("head_done")),
+            "layers": st_raw.get("layers") if isinstance(st_raw.get("layers"), dict) else {},
+            "coverage": cov_sum,
+            "hout_version": hout_man.get("version") if isinstance(hout_man, dict) else None,
+            "hout_estimator": hout_man.get("estimator") if isinstance(hout_man, dict) else None,
+        }
+
+    clk = read_json(os.path.join(dw_dir, "clock.json"), max_bytes=2000000)
+    if isinstance(clk, dict) and not clk.get("_truncated"):
+        all_jobs = [j for j in (clk.get("jobs") or []) if isinstance(j, dict)]
+        host_phases = {}
+        host_jobs = {}
+        for j in all_jobs:
+            h = str(j.get("host") or "")
+            if not h:
+                continue
+            host_jobs[h] = host_jobs.get(h, 0) + 1
+            hp = host_phases.setdefault(h, {})
+            for pk, pv in (j.get("phases") or {}).items():
+                hp[pk] = float(hp.get(pk, 0.0)) + float(pv or 0.0)
+        out["clock"] = {
+            "layers_done": clk.get("layers_done"),
+            "layers_total": clk.get("layers_total"),
+            "weights_packed": clk.get("weights_packed"),
+            "complete": bool(clk.get("complete")),
+            "code": clk.get("code"),
+            "bits": clk.get("bits"),
+            "effort": clk.get("effort"),
+            "phases": clk.get("phases") if isinstance(clk.get("phases"), dict) else {},
+            "host_phases": host_phases,
+            "host_jobs": host_jobs,
+            "jobs_total": len(all_jobs),
+            "jobs": [
+                {
+                    "host": j.get("host"), "pid": j.get("pid"),
+                    "start": j.get("start"), "end": j.get("end"),
+                    "phases": j.get("phases") if isinstance(j.get("phases"), dict) else {},
+                }
+                for j in all_jobs
+            ][-12:],
+        }
+
+    el = read_json(os.path.join(dw_dir, "elastic_sched.json"), max_bytes=64000)
+    if isinstance(el, dict) and not el.get("_truncated"):
+        out["elastic"] = {
+            "enabled": bool(el.get("enabled")),
+            "n_gpus": el.get("n_gpus"),
+            "cap_gpus": el.get("cap_gpus"),
+            "round_gpus": el.get("round_gpus"),
+            "reason": el.get("reason"),
+            "pending_count": el.get("pending_count"),
+            "window": el.get("window"),
+            "updated": el.get("updated"),
+        }
+
+    # Worker heartbeats
+    wdir = os.path.join(dw_dir, "workers")
+    if os.path.isdir(wdir):
+        try:
+            with os.scandir(wdir) as it:
+                for e in it:
+                    if e.is_file(follow_symlinks=False) and e.name.endswith(".json"):
+                        wj = read_json(e.path, max_bytes=16000)
+                        if isinstance(wj, dict):
+                            out["workers"].append({
+                                "file": e.name,
+                                "host": wj.get("host"),
+                                "pid": wj.get("pid"),
+                                "t_start": wj.get("t_start"),
+                                "t_active": wj.get("t_active"),
+                            })
+        except Exception:
+            pass
+
+    # Shallow scan of capture/ (never recurse into .spill.* directories!)
+    cdir = os.path.join(dw_dir, "capture")
+    if os.path.isdir(cdir):
+        try:
+            with os.scandir(cdir) as it:
+                for e in it:
+                    if e.name.startswith("L") and (e.name.endswith(".calls.pt") or ".spill." in e.name or ".slice" in e.name):
+                        out["capture_dirs"].append(e.name)
+            out["capture_dirs"] = sorted(out["capture_dirs"])[:24]
+        except Exception:
+            pass
+
+    # Shallow scan of layers/ + active L###.parts/
+    ldir = os.path.join(dw_dir, "layers")
+    re_lpt = re.compile(r"^L(\d{3})\.pt$")
+    re_lparts = re.compile(r"^L(\d{3})\.parts$")
+    re_plan = re.compile(r"^d\d+_plan\.json$")
+    if os.path.isdir(ldir):
+        try:
+            with os.scandir(ldir) as it:
+                for e in it:
+                    if e.name == "MTP.pt":
+                        out["mtp_assembled"] = True
+                        continue
+                    if e.name == "HEAD.done":
+                        out["head_done"] = True
+                        continue
+                    m = re_lpt.match(e.name)
+                    if m and e.is_file(follow_symlinks=False):
+                        st = e.stat(follow_symlinks=False)
+                        out["layers_assembled"].append({
+                            "layer": int(m.group(1)),
+                            "bytes": st.st_size,
+                            "mtime": int(st.st_mtime),
+                        })
+                        continue
+                    m = re_lparts.match(e.name)
+                    if m and e.is_dir(follow_symlinks=False):
+                        li = int(m.group(1))
+                        part = {
+                            "dense_total": 0, "dense_done": 0, "dense_claims": 0,
+                            "expert_sub_done": 0, "expert_enc_done": 0,
+                            "expert_sub_bytes": 0, "expert_claims": [],
+                            "expert_done_tags": [],
+                            "experts_done_count": 0,
+                            "trunc_reruns": 0,
+                            "spot_mismatch": 0,
+                        }
+                        try:
+                            with os.scandir(e.path) as pit:
+                                for pe in pit:
+                                    pn = pe.name
+                                    if not pe.is_file(follow_symlinks=False):
+                                        continue
+                                    if re_plan.match(pn):
+                                        pj = read_json(pe.path, max_bytes=200000)
+                                        if isinstance(pj, dict) and isinstance(pj.get("tasks"), list):
+                                            part["dense_total"] = len(pj["tasks"])
+                                    elif pn.startswith("d") and pn.endswith(".pt"):
+                                        part["dense_done"] += 1
+                                    elif pn.startswith("d") and pn.endswith(".claim"):
+                                        part["dense_claims"] += 1
+                                    elif pn.startswith("e") and pn.endswith(".pt"):
+                                        part["expert_sub_done"] += 1
+                                        part["expert_done_tags"].append(pn[:-3])
+                                        try:
+                                            part["expert_sub_bytes"] += pe.stat(follow_symlinks=False).st_size
+                                        except Exception:
+                                            pass
+                                    elif pn.startswith("e") and pn.endswith(".enc.json"):
+                                        part["expert_enc_done"] += 1
+                                        ej = read_json(pe.path, max_bytes=16000)
+                                        if isinstance(ej, dict):
+                                            part["trunc_reruns"] += int(ej.get("trunc_reruns") or 0)
+                                            part["spot_mismatch"] += int(ej.get("spot_mismatch") or 0)
+                                    elif pn.startswith("t") and pn.endswith(".claim"):
+                                        cj = read_json(pe.path, max_bytes=2048)
+                                        tag = pn[:-6]
+                                        if isinstance(cj, dict):
+                                            part["expert_claims"].append({
+                                                "tag": tag,
+                                                "host": cj.get("host"),
+                                                "pid": cj.get("pid"),
+                                                "ts": cj.get("ts"),
+                                            })
+                                        else:
+                                            part["expert_claims"].append({"tag": tag, "host": None, "pid": None, "ts": None})
+                        except Exception:
+                            pass
+                        done_set = set(part["expert_done_tags"])
+                        for cl in part["expert_claims"]:
+                            tnum = cl["tag"][1:]
+                            cl["done"] = (f"e{tnum}" in done_set)
+                        part["expert_claims"].sort(key=lambda x: x["tag"])
+                        part["expert_done_tags"].sort()
+                        out["layer_parts"][str(li)] = part
+        except Exception:
+            pass
+    out["layers_assembled"].sort(key=lambda x: x["layer"])
+    return out
+
+p3_dw = read_driver_work(os.path.join(WORK, "driver_work"))
+conv_msi_log = parse_convert_log(os.path.join(WORK, "logs", "03_convert_msi.log"))
+conv_asus_log = parse_convert_log(os.path.join(WORK, "logs", "03_convert_asus.log"))
+
+# Phase 4 verify, eval & NAS backup (read-only; NEVER traverses /mnt/nas_backup)
+def _parse_iso_ts(s):
+    if not s:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+def parse_verify_log(path):
+    res = {
+        "exists": os.path.isfile(path), "status": None, "mtime": None, "size": 0,
+        "format": None, "avg_bpw": None, "disk_gb": None, "disk_bytes": None,
+        "text_gpu_gib": None, "sha256": None, "weights_sha256": None,
+        "tensors_checked": None, "payload_hashes": None, "scales_finite": None,
+        "sample_decoded": None, "storage_kinds": {}, "trellis_codes": {},
+        "native_tp": None, "folder_files": None, "tail": [],
+    }
+    if not res["exists"]:
+        return res
+    try:
+        st = os.stat(path)
+        res["mtime"] = int(st.st_mtime)
+        res["size"] = st.st_size
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            raw = f.read()
+    except Exception:
+        return res
+    lines = [l.rstrip() for l in raw.splitlines() if l.strip()]
+    res["tail"] = lines[-18:]
+    for line in lines:
+        if "FITQ Verification Receipt" in line:
+            if "PASS" in line:
+                res["status"] = "pass"
+            elif "FAIL" in line:
+                res["status"] = "fail"
+        s = line.strip()
+        if s.startswith("Format:"):
+            res["format"] = s.split(":", 1)[1].strip()
+        elif s.startswith("Average width:"):
+            m = re.search(r"([\d.]+)\s*bpw", s)
+            if m:
+                res["avg_bpw"] = float(m.group(1))
+        elif s.startswith("On-disk size:"):
+            m1 = re.search(r"([\d.]+)\s*GB", s)
+            if m1:
+                res["disk_gb"] = float(m1.group(1))
+            m2 = re.search(r"\(([\d,]+)\s*B\)", s)
+            if m2:
+                res["disk_bytes"] = int(m2.group(1).replace(",", ""))
+        elif s.startswith("Text GPU weights:"):
+            m = re.search(r"([\d.]+)\s*GiB", s)
+            if m:
+                res["text_gpu_gib"] = float(m.group(1))
+        elif s.startswith("SHA-256:"):
+            m = re.search(r"([0-9a-f]{16,64})", s)
+            if m:
+                res["sha256"] = m.group(1)
+        elif s.startswith("Weights SHA-256:"):
+            m = re.search(r"([0-9a-f]{16,64})", s)
+            if m:
+                res["weights_sha256"] = m.group(1)
+        elif s.startswith("Tensors checked:"):
+            m = re.search(r"Tensors checked:\s*([\d,]+)", s)
+            if m:
+                res["tensors_checked"] = int(m.group(1).replace(",", ""))
+            mh = re.search(r"([\d,]+)\s+payload hashes", s)
+            if mh:
+                res["payload_hashes"] = int(mh.group(1).replace(",", ""))
+            ms = re.search(r"([\d,]+)\s+FP32/FP16 scales finite", s)
+            if ms:
+                res["scales_finite"] = int(ms.group(1).replace(",", ""))
+            md = re.search(r"([\d,]+)\s+sample-decoded", s)
+            if md:
+                res["sample_decoded"] = int(md.group(1).replace(",", ""))
+        elif s.startswith("Storage kinds:"):
+            body = s.split(":", 1)[1].strip()
+            for km in re.finditer(r"([a-zA-Z0-9_]+):(\d+)", body):
+                res["storage_kinds"][km.group(1)] = int(km.group(2))
+        elif s.startswith("Trellis codes:"):
+            body = s.split(":", 1)[1].strip()
+            for km in re.finditer(r"([a-zA-Z0-9_]+):(\d+)", body):
+                res["trellis_codes"][km.group(1)] = int(km.group(2))
+        elif s.startswith("Native TP compat:"):
+            res["native_tp"] = s.split(":", 1)[1].strip()
+        elif s.startswith("Folder files:"):
+            res["folder_files"] = s.split(":", 1)[1].strip()
+    return res
+
+def parse_out_readme(path):
+    res = {}
+    if not os.path.isfile(path):
+        return res
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            txt = f.read(8192)
+        for pat, key in (
+            (r"\*\*Text GPU Weights\*\*\s*\|\s*([\d.]+)\s*GB", "text_gpu_gb"),
+            (r"\*\*Total GPU Weights\*\*\s*\|\s*([\d.]+)\s*GB", "total_gpu_gb"),
+            (r"\*\*Host Tables\*\*\s*\|\s*([\d.]+)\s*GB", "host_tables_gb"),
+            (r"\*\*Total On-Disk Size\*\*\s*\|\s*([\d.]+)\s*GB", "total_disk_gb"),
+            (r"\*\*Native TP Compatibility\*\*\s*\|\s*([^\n|]+)", "native_tp"),
+            (r"\*\*Activation Quantization\*\*\s*\|\s*([^\n|]+)", "activation"),
+        ):
+            m = re.search(pat, txt)
+            if m:
+                val = m.group(1).strip()
+                res[key] = float(val) if key.endswith("_gb") else val
+    except Exception:
+        pass
+    return res
+
+def parse_eval_and_backup_log(path):
+    res = {
+        "exists": os.path.isfile(path), "mtime": None, "size": 0, "name": os.path.basename(path),
+        "start_eval_ts": None, "end_eval_ts": None, "eval_rc": None, "shard_spec": None,
+        "host": None, "fitq_version": None, "abort_msg": None,
+        "plan_published": False, "plan_state": None, "shard_saved": False, "shard_elapsed_s": None,
+        "waiting_remote": [],
+        "passes": [], "ref_cache_events": [],
+        "layer_history": [], "last_layer": None,
+        "backup": {
+            "started": False, "start_ts": None, "end_ts": None, "rc": None,
+            "stage": "pending", "bytes_done": None, "pct": None,
+            "rate": None, "eta": None, "xfr": None, "last_line": None,
+            "transfer_complete": False, "attr_only_errors": 0, "other_errors": 0,
+        },
+        "tail": [],
+    }
+    if not res["exists"]:
+        return res
+    try:
+        st = os.stat(path)
+        res["mtime"] = int(st.st_mtime)
+        res["size"] = st.st_size
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            if st.st_size > 262144:
+                head = f.read(65536)
+                f.seek(st.st_size - 196608)
+                tail_raw = f.read()
+                raw = head + "\n" + tail_raw
+            else:
+                raw = f.read()
+    except Exception:
+        return res
+
+    # Normalize \r progress updates so each line keeps its latest state
+    norm_lines = []
+    for chunk in raw.splitlines():
+        if "\r" in chunk:
+            sub = [x.strip() for x in chunk.split("\r") if x.strip()]
+            if sub:
+                norm_lines.append(sub[-1])
+        else:
+            s = chunk.strip()
+            if s:
+                norm_lines.append(s)
+    res["tail"] = norm_lines[-20:]
+
+    re_start_eval = re.compile(r"^\[start-eval(?:-(\d+/\d+))?\]\s+(\S+)(?:.*?host=(\S+))?(?:.*?fitq=(\S+))?")
+    re_end_eval = re.compile(r"^\[end-eval(?:-(\d+/\d+))?\]\s+(\S+)\s+rc=(-?\d+)")
+    re_pass = re.compile(
+        r"\[fitq eval\]\s+pass=(\S+)\s+orig=(\S+)\s+quant=(\S+)\s+rows=(\d+)\s+seq_len=(\d+)\s+"
+        r"batch_size=(\d+)\s+scored=([\d,]+)/([\d,]+)\s+score_tokens=(\S+)\s+\(([^)]+)\)\s+"
+        r"activation=(\S+)(?:\s+sim_tp=(\d+))?\s+device=(\S+)\s+dtype=(\S+)"
+    )
+    re_layer = re.compile(
+        r"\[fitq eval\]\s+layer\s+(\d+)/(\d+)\s+\(L(\d+)\):\s+([\d.]+)s\s+elapsed\s+"
+        r"\(([\d.]+)s/layer,\s+ETA\s+([\d.]+)m(?:,\s+RAM\s+([\d.]+)\s+GiB\s+avail)?\)"
+    )
+    re_plan_pub = re.compile(r"\[fitq eval\]\s+multi-host\s+lead\s+(\d+/\d+):\s+published plan")
+    re_plan_wait = re.compile(r"\[fitq eval\]\s+multi-host\s+worker\s+(\d+/\d+):\s+waiting for")
+    re_plan_load = re.compile(r"\[fitq eval\]\s+multi-host\s+worker\s+(\d+/\d+):\s+loaded plan")
+    re_shard_saved = re.compile(r"\[fitq eval\]\s+multi-host\s+worker\s+(\d+/\d+):\s+saved\s+\S+\s+\(([\d.]+)s\)")
+    re_wait_remote = re.compile(r"\[fitq eval\]\s+multi-host\s+lead\s+(\d+/\d+):\s+local shard done;\s+waiting for remote shard\(s\)\s+\[([^\]]*)\]")
+    re_start_bkp = re.compile(r"^\[start-backup\]\s+(\S+)")
+    re_end_bkp = re.compile(r"^\[end-backup\]\s+(\S+)\s+rc=(-?\d+)")
+    re_rsync = re.compile(r"^([\d,]+)\s+(\d+)%\s+(\S+/s)\s+(\d+:\d+(?::\d+)?)(?:.*?\(xfr#(\d+)[^)]*\))?")
+
+    in_backup = False
+    for line in norm_lines:
+        ms = re_start_eval.match(line)
+        if ms:
+            if ms.group(1):
+                res["shard_spec"] = ms.group(1)
+            res["start_eval_ts"] = _parse_iso_ts(ms.group(2))
+            if ms.group(3):
+                res["host"] = ms.group(3)
+            if ms.group(4):
+                res["fitq_version"] = ms.group(4)
+            continue
+        me = re_end_eval.match(line)
+        if me:
+            if me.group(1):
+                res["shard_spec"] = me.group(1)
+            res["end_eval_ts"] = _parse_iso_ts(me.group(2))
+            res["eval_rc"] = int(me.group(3))
+            continue
+        if line.startswith("[abort]"):
+            res["abort_msg"] = line
+            continue
+        if re_plan_pub.search(line):
+            res["plan_published"] = True
+            res["plan_state"] = "published"
+            continue
+        if re_plan_wait.search(line):
+            if res["plan_state"] != "loaded":
+                res["plan_state"] = "waiting"
+            continue
+        if re_plan_load.search(line):
+            res["plan_state"] = "loaded"
+            continue
+        mss = re_shard_saved.search(line)
+        if mss:
+            res["shard_saved"] = True
+            res["shard_elapsed_s"] = float(mss.group(2))
+            continue
+        mwr = re_wait_remote.search(line)
+        if mwr:
+            res["waiting_remote"] = [int(x.strip()) for x in mwr.group(2).split(",") if x.strip().isdigit()]
+            continue
+        ml = re_layer.search(line)
+        if ml:
+            item = {
+                "step": int(ml.group(1)),
+                "total": int(ml.group(2)),
+                "phys_l": int(ml.group(3)),
+                "elapsed_s": float(ml.group(4)),
+                "per_layer_s": float(ml.group(5)),
+                "eta_s": int(round(float(ml.group(6)) * 60.0)),
+                "ram_avail_gib": float(ml.group(7)) if ml.group(7) else None,
+            }
+            res["last_layer"] = item
+            res["layer_history"].append(item)
+            if len(res["layer_history"]) > 64:
+                res["layer_history"] = res["layer_history"][-64:]
+            continue
+        mp = re_pass.search(line)
+        if mp:
+            pname = mp.group(1)
+            base_name = re.sub(r":shard\d+/\d+$", "", pname)
+            res["passes"].append({
+                "name": pname,
+                "base_name": base_name,
+                "orig": mp.group(2),
+                "quant": mp.group(3),
+                "rows": int(mp.group(4)),
+                "seq_len": int(mp.group(5)),
+                "batch_size": int(mp.group(6)),
+                "scored": int(mp.group(7).replace(",", "")),
+                "total_valid": int(mp.group(8).replace(",", "")),
+                "score_tokens": mp.group(9),
+                "mode": mp.group(10),
+                "activation": mp.group(11),
+                "sim_tp": int(mp.group(12)) if mp.group(12) else None,
+                "device": mp.group(13),
+                "dtype": mp.group(14),
+            })
+            continue
+        if "[fitq eval] ref-cache" in line:
+            res["ref_cache_events"].append(line)
+            if len(res["ref_cache_events"]) > 10:
+                res["ref_cache_events"] = res["ref_cache_events"][-10:]
+            continue
+        msb = re_start_bkp.match(line)
+        if msb:
+            in_backup = True
+            res["backup"]["started"] = True
+            res["backup"]["start_ts"] = _parse_iso_ts(msb.group(1))
+            res["backup"]["stage"] = "checkpoint"
+            continue
+        meb = re_end_bkp.match(line)
+        if meb:
+            res["backup"]["end_ts"] = _parse_iso_ts(meb.group(1))
+            res["backup"]["rc"] = int(meb.group(2))
+            res["backup"]["stage"] = "done" if res["backup"]["rc"] == 0 else "failed"
+            continue
+        if in_backup:
+            if "auto_width_map.json" in line or "sensitivity_personal" in line:
+                res["backup"]["stage"] = "metadata"
+            if "rsync:" in line:
+                if re.search(r"rsync:\s+\[\w+\]\s+(?:chgrp|chown|failed to set (?:times|permissions)).*Operation not permitted", line):
+                    res["backup"]["attr_only_errors"] += 1
+                else:
+                    res["backup"]["other_errors"] += 1
+            if "to-chk=0/" in line and "100%" in line:
+                res["backup"]["transfer_complete"] = True
+            mr = re_rsync.match(line)
+            if mr:
+                res["backup"]["bytes_done"] = int(mr.group(1).replace(",", ""))
+                res["backup"]["pct"] = int(mr.group(2))
+                res["backup"]["rate"] = mr.group(3)
+                res["backup"]["eta"] = mr.group(4)
+                if mr.group(5):
+                    res["backup"]["xfr"] = int(mr.group(5))
+                # Strip trailing concatenated rsync warning from display line
+                res["backup"]["last_line"] = line.split("rsync:", 1)[0].strip() if "rsync:" in line else line
+    return res
+
+def _extract_suite_metrics(rep):
+    if not isinstance(rep, dict):
+        return None
+    m = rep.get("metrics") if isinstance(rep.get("metrics"), dict) else rep
+    txt = rep.get("text") if isinstance(rep.get("text"), dict) else {}
+    return {
+        "doc_count": m.get("doc_count") or txt.get("rows"),
+        "tokens_evaluated": rep.get("tokens_evaluated") or m.get("tokens_evaluated"),
+        "kl_mean": m.get("kl_mean") if m.get("kl_mean") is not None else m.get("kld_mean"),
+        "kl_macro_mean": m.get("kl_macro_mean"),
+        "rev_kl_mean": m.get("rev_kl_mean"),
+        "kl_p95": m.get("kl_p95"),
+        "kl_p99": m.get("kl_p99"),
+        "kl_max": m.get("kl_max"),
+        "top1_match": m.get("top1_match") if m.get("top1_match") is not None else m.get("top1"),
+        "top5_match": m.get("top5_match"),
+        "hc_flip_rate": m.get("hc_flip_rate"),
+        "hc_flips": m.get("hc_flips"),
+        "rel_delta_ppl_pct": m.get("rel_delta_ppl_pct"),
+        "ppl_orig": m.get("ppl_orig"),
+        "ppl_quant": m.get("ppl_quant"),
+        "bpw": rep.get("bpw") or m.get("bpw"),
+        "elapsed_s": rep.get("elapsed_s"),
+        "in_sample_warning": rep.get("in_sample_warning"),
+    }
+
+mh_msi_fp = os.path.join(WORK, "logs", "04_eval_multihost_msi.log")
+mh_asus_fp = os.path.join(WORK, "logs", "04_eval_multihost_asus.log")
+legacy_eval_fp = os.path.join(WORK, "logs", "04_eval_and_backup_msi.log")
+use_mh_msi = os.path.isfile(mh_msi_fp)
+
+out_info = {
+    "exists": os.path.isdir(OUT), "shards": 0, "bytes": 0,
+    "manifest_exists": False, "manifest_name": None, "manifest_bytes": 0, "manifest_sha256": None,
+    "readme": parse_out_readme(os.path.join(OUT, "README.md")),
+    "verify_log": parse_verify_log(os.path.join(WORK, "logs", "04_verify_msi.log")),
+    "verify_exit": read_exit(os.path.join(WORK, "logs", "04_verify_msi.exit")),
+    "eval_log": parse_eval_and_backup_log(mh_msi_fp if use_mh_msi else legacy_eval_fp),
+    "eval_asus_log": parse_eval_and_backup_log(mh_asus_fp),
+    "eval_exit": read_exit(os.path.join(WORK, "logs", "04_eval_msi.exit")),
+    "eval_asus_exit": read_exit(os.path.join(WORK, "logs", "04_eval_asus.exit")),
+    "backup_exit": read_exit(os.path.join(WORK, "logs", "04_backup_msi.exit")),
+    "script_exists": os.path.isfile(os.path.join(WORK, "scripts", "run_phase4_msi.sh")),
+    "eval_shards": {"exists": False, "plan_meta": None, "shards": [], "spill_dirs": []},
+    "spill": {"dir": None, "files": [], "pair_bytes": 0},
+    "ref_cache": {"exists": False, "files": 0, "bytes": 0},
+    "multisuite": None,
+    "eval_reports": [],
+}
+if out_info["exists"]:
+    try:
+        with os.scandir(OUT) as it:
+            for e in it:
+                try:
+                    if e.is_file(follow_symlinks=False):
+                        st = e.stat(follow_symlinks=False)
+                        out_info["bytes"] += st.st_size
+                        if e.name.endswith(".safetensors") or e.name.endswith(".bin") or e.name.endswith(".fitq"):
+                            out_info["shards"] += 1
+                        if e.name in ("fitq_manifest.json", "manifest.json"):
+                            if not out_info["manifest_exists"] or e.name == "fitq_manifest.json":
+                                out_info["manifest_exists"] = True
+                                out_info["manifest_name"] = e.name
+                                out_info["manifest_bytes"] = st.st_size
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    sha_fp = os.path.join(OUT, "fitq_manifest.json.sha256")
+    if os.path.isfile(sha_fp):
+        try:
+            with open(sha_fp, "r", encoding="utf-8", errors="replace") as sf:
+                out_info["manifest_sha256"] = sf.read(256).strip().split()[0]
+        except Exception:
+            pass
+
+shards_dir = os.path.join(WORK, "eval_shards")
+if os.path.isdir(shards_dir):
+    out_info["eval_shards"]["exists"] = True
+    pm_fp = os.path.join(shards_dir, "plan_meta.json")
+    if os.path.isfile(pm_fp):
+        pmj = read_json(pm_fp)
+        if isinstance(pmj, dict) and not pmj.get("_truncated"):
+            suites_clean = []
+            for sp in (pmj.get("suites") or []):
+                p_list = []
+                for pk in ("pass1", "pass2"):
+                    pv = sp.get(pk)
+                    if isinstance(pv, dict):
+                        p_list.append({
+                            "key": pk,
+                            "name": pv.get("pass_name") or sp.get("name"),
+                            "total_rows": pv.get("total_rows"),
+                            "seq_len": pv.get("seq_len"),
+                            "eff_bs": pv.get("eff_bs"),
+                            "ranges": pv.get("ranges") or [],
+                            "score_tokens_mode": pv.get("score_tokens_mode"),
+                        })
+                suites_clean.append({
+                    "name": sp.get("name"),
+                    "dual_pass": bool(sp.get("dual_pass")),
+                    "passes": p_list,
+                })
+            out_info["eval_shards"]["plan_meta"] = {
+                "format": pmj.get("format"),
+                "multi_host": bool(pmj.get("multi_host")),
+                "num_shards": int(pmj.get("num_shards") or 1),
+                "activation": pmj.get("activation"),
+                "dtype": pmj.get("dtype"),
+                "sim_tp": pmj.get("sim_tp"),
+                "max_host_ram_bytes": pmj.get("max_host_ram_bytes"),
+                "suites": suites_clean,
+            }
+    try:
+        with os.scandir(shards_dir) as it:
+            for e in it:
+                if e.is_file(follow_symlinks=False):
+                    msz = re.match(r"^shard_(\d+)_of_(\d+)\.npz$", e.name)
+                    if msz:
+                        st = e.stat(follow_symlinks=False)
+                        out_info["eval_shards"]["shards"].append({
+                            "name": e.name,
+                            "idx": int(msz.group(1)),
+                            "total": int(msz.group(2)),
+                            "bytes": st.st_size,
+                            "mtime": int(st.st_mtime),
+                        })
+                elif e.is_dir(follow_symlinks=False) and e.name.startswith("fitq_eval_spill_"):
+                    sfiles = []
+                    pass_max = {}
+                    try:
+                        with os.scandir(e.path) as sit:
+                            for se in sit:
+                                if se.is_file(follow_symlinks=False) and se.name.endswith(".bin"):
+                                    sst = se.stat(follow_symlinks=False)
+                                    sfiles.append({"name": se.name, "bytes": sst.st_size, "mtime": int(sst.st_mtime)})
+                                    mp2 = re.match(r"^(p\d+)_(?:orig|quant)\.bin$", se.name)
+                                    if mp2 and sst.st_size > pass_max.get(mp2.group(1), 0):
+                                        pass_max[mp2.group(1)] = sst.st_size
+                    except Exception:
+                        pass
+                    sfiles.sort(key=lambda x: x["name"])
+                    out_info["eval_shards"]["spill_dirs"].append({
+                        "dir": e.name,
+                        "files": sfiles,
+                        "pair_bytes": sum(v * 2 for v in pass_max.values()),
+                    })
+        out_info["eval_shards"]["shards"].sort(key=lambda x: x["idx"])
+    except Exception:
+        pass
+
+eval_dir = os.path.join(WORK, "eval_reports")
+if os.path.isdir(eval_dir):
+    spill_dirs = sorted(glob.glob(os.path.join(eval_dir, "fitq_eval_spill_*")))
+    if spill_dirs:
+        sd = spill_dirs[-1]
+        out_info["spill"]["dir"] = os.path.basename(sd)
+        pass_max = {}
+        try:
+            with os.scandir(sd) as it:
+                for e in it:
+                    if e.is_file(follow_symlinks=False) and e.name.endswith(".bin"):
+                        st = e.stat(follow_symlinks=False)
+                        out_info["spill"]["files"].append({
+                            "name": e.name,
+                            "bytes": st.st_size,
+                            "mtime": int(st.st_mtime),
+                        })
+                        mp = re.match(r"^(p\d+)_(?:orig|quant)\.bin$", e.name)
+                        if mp:
+                            pk = mp.group(1)
+                            if st.st_size > pass_max.get(pk, 0):
+                                pass_max[pk] = st.st_size
+            out_info["spill"]["files"].sort(key=lambda x: x["name"])
+            out_info["spill"]["pair_bytes"] = sum(v * 2 for v in pass_max.values())
+        except Exception:
+            pass
+
+    ms_fp = os.path.join(eval_dir, "multisuite_summary.json")
+    if os.path.isfile(ms_fp):
+        msj = read_json(ms_fp)
+        if isinstance(msj, dict):
+            suites_out = {}
+            for sname, srep in (msj.get("suites") or {}).items():
+                sm = _extract_suite_metrics(srep)
+                if sm:
+                    suites_out[sname] = sm
+            out_info["multisuite"] = {
+                "format": msj.get("format"),
+                "orig_model": msj.get("orig_model"),
+                "quant_model": msj.get("quant_model"),
+                "device": msj.get("device"),
+                "dtype": msj.get("dtype"),
+                "activation_route": msj.get("activation_route"),
+                "suite_count": msj.get("suite_count") or len(suites_out),
+                "layers_evaluated": msj.get("layers_evaluated"),
+                "elapsed_s": msj.get("elapsed_s"),
+                "suites": suites_out,
+            }
+
+rc_dir = os.path.join(WORK, "eval_ref_cache")
+if os.path.isdir(rc_dir):
+    out_info["ref_cache"]["exists"] = True
+    try:
+        with os.scandir(rc_dir) as it:
+            for e in it:
+                if e.is_file(follow_symlinks=False):
+                    out_info["ref_cache"]["files"] += 1
+                    out_info["ref_cache"]["bytes"] += e.stat(follow_symlinks=False).st_size
+    except Exception:
+        pass
+
+for pattern in (
+    os.path.join(WORK, "eval_report*.json"),
+    os.path.join(OUT, "eval_report*.json"),
+    os.path.join(eval_dir, "*.json"),
+):
+    for fp in sorted(glob.glob(pattern)):
+        bn = os.path.basename(fp)
+        if bn == "multisuite_summary.json":
+            continue
+        ej = read_json(fp)
+        if isinstance(ej, dict):
+            sm = _extract_suite_metrics(ej) or {}
+            out_info["eval_reports"].append({
+                "name": bn,
+                "mean_kld": sm.get("kl_mean"),
+                "top1": sm.get("top1_match"),
+                "bpw": sm.get("bpw"),
+                "kl_macro_mean": sm.get("kl_macro_mean"),
+                "rev_kl_mean": sm.get("rev_kl_mean"),
+                "hc_flip_rate": sm.get("hc_flip_rate"),
+                "rel_delta_ppl_pct": sm.get("rel_delta_ppl_pct"),
+                "tokens_evaluated": sm.get("tokens_evaluated"),
+            })
+
+payload = {
+    "work_dir": WORK,
+    "out_dir": OUT,
+    "disk": disk,
+    "phase1": {
+        "general": calib_summary("calib"),
+        "personal": calib_summary("personal_calib"),
+    },
+    "phase2": {
+        "general": {
+            "log": parse_sens_log(os.path.join(WORK, "logs", "02_sens_general_msi.log")),
+            "exit_code": read_exit(os.path.join(WORK, "logs", "02_sens_general_msi.exit")),
+            "carry": parse_carry_dir(os.path.join(WORK, "hout_general", ".fisher_hout_carry")),
+            "hout_done": os.path.isfile(os.path.join(WORK, "hout_general", "manifest.json")),
+            "out": sens_out_info(os.path.join(WORK, "sensitivity")),
+        },
+        "personal": {
+            "log": parse_sens_log(os.path.join(WORK, "logs", "02_sens_personal_asus.log")),
+            "exit_code": read_exit(os.path.join(WORK, "logs", "02_sens_personal_asus.exit")),
+            "carry": parse_carry_dir(os.path.join(WORK, "hout_personal", ".fisher_hout_carry")),
+            "hout_done": os.path.isfile(os.path.join(WORK, "hout_personal", "manifest.json")),
+            "out": sens_out_info(os.path.join(WORK, "sensitivity_personal")),
+        },
+    },
+    "merge": {
+        "width_map_exists": width_map_exists,
+        "width_map_bytes": width_map_size,
+        "plan_map_result": ({
+            "predicted_bpw": plan_res.get("predicted_bpw"),
+            "predicted_gb": plan_res.get("predicted_gb"),
+            "native_tp": plan_res.get("native_tp"),
+            "target_bpw": plan_res.get("target_bpw") or plan_res.get("final_bpw"),
+            "expert_codes_per_layer_max": plan_res.get("expert_codes_per_layer_max"),
+        } if isinstance(plan_res, dict) and not plan_res.get("_truncated") else None),
+        "blend_calib": blend_calib,
+        "hout_merged_exists": bool(hout_merged_manifest),
+    },
+    "phase3": {
+        "driver_work_exists": p3_dw.get("exists"),
+        "state": p3_dw.get("state"),
+        "clock": p3_dw.get("clock"),
+        "elastic": p3_dw.get("elastic"),
+        "workers": p3_dw.get("workers"),
+        "layers_assembled": p3_dw.get("layers_assembled"),
+        "layer_parts": p3_dw.get("layer_parts"),
+        "mtp_assembled": p3_dw.get("mtp_assembled"),
+        "head_done": p3_dw.get("head_done"),
+        "capture_dirs": p3_dw.get("capture_dirs"),
+        "msi_log": conv_msi_log,
+        "msi_exit": read_exit(os.path.join(WORK, "logs", "03_convert_msi.exit")),
+        "asus_log": conv_asus_log,
+        "asus_exit": read_exit(os.path.join(WORK, "logs", "03_convert_asus.exit")),
+    },
+    "phase4": out_info,
+}
+print(json.dumps(payload, ensure_ascii=False))
+"""
+FITQ_WORK_PY_RENDERED = (
+    FITQ_WORK_PY
+    .replace("__FITQ_WORK_DIR__", json.dumps(FITQ_WORK_DIR))
+    .replace("__FITQ_OUT_DIR__", json.dumps(FITQ_OUT_DIR))
+)
+FITQ_WORK_B64 = base64.b64encode(FITQ_WORK_PY_RENDERED.encode("utf-8")).decode("ascii")
+
 REMOTE_PROBE_CMD = (
     "echo '===HOST==='; hostname; uptime -p 2>/dev/null || uptime; cat /proc/loadavg; "
     "echo '===CPU==='; head -n 1 /proc/stat; "
@@ -428,7 +1876,11 @@ REMOTE_PROBE_CMD = (
     "tx=$(cat \"$d/statistics/tx_bytes\" 2>/dev/null || echo 0); "
     "ip4=$(ip -4 -o addr show dev \"$i\" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1); "
     "echo \"$i $os $spd $rx $tx ${ip4:--}\"; "
-    "done"
+    "done; "
+    "echo '===FITQ_PROC==='; "
+    f"python3 -c 'import base64; exec(base64.b64decode(\"{FITQ_PROC_B64}\"))' 2>/dev/null || true; "
+    "echo '===FITQ_WORK==='; "
+    f"python3 -c 'import base64; exec(base64.b64decode(\"{FITQ_WORK_B64}\"))' 2>/dev/null || true"
 )
 
 SERVER_START_TS = time.time()
@@ -458,6 +1910,13 @@ VPS_LAST_POLL_TS: float = 0.0
 VPS_LAST_DURATION_MS: int = 0
 VPS_POLL_IN_PROGRESS = False
 VPS_METRICS_CACHE: Dict[float, Dict[str, Any]] = {}
+
+# --- FITQ 2.0 in-memory state & 72h 1-min ring buffer (zero DB writes) ---
+FITQ_PROC_BY_NODE: Dict[str, Dict[str, Any]] = {}
+FITQ_WORK_RAW: Dict[str, Any] = {}
+FITQ_HISTORY: Deque[Dict[str, Any]] = collections.deque(maxlen=4320)  # 72h @ 60s
+FITQ_LAST_UPDATE_TS: float = 0.0
+FITQ_CACHE: Dict[str, Any] = {"ts": 0.0, "raw": b"", "gz": b"", "etag": ""}
 
 # --- Cluster mode switching (systemd user services on the Sparks) ---
 CLUSTER_MODE_HEAD_NODE = "sp2"    # ASUS Spark: rank 0 / API host (dsv41 :18402, qwen4 :18301)
@@ -651,7 +2110,7 @@ def init_db() -> None:
         ):
             if col_name not in cols:
                 conn.execute(f"ALTER TABLE vps_samples ADD COLUMN {col_name} {col_decl}")
-        # Migration for databases created before Spark CPU / CX7 sampling existed
+        # Migration for databases created before Spark CPU usage sampling existed
         sample_cols = {row["name"] for row in conn.execute("PRAGMA table_info(samples)").fetchall()}
         for col_name, col_decl in (
             ("cpu_pct", "REAL"),
@@ -2373,6 +3832,18 @@ def poll_node(node: Dict[str, Any]) -> Dict[str, Any]:
                         w["detail"] = "Idle · workflows: " + ", ".join(inst["workflows"][:3])
                     else:
                         w["detail"] = f"Idle · ComfyUI v{inst['version']}" if inst.get("version") else "Idle"
+    try:
+        fp_lines = [l for l in sec.get("FITQ_PROC", []) if l.strip()]
+        result["_fitq_proc"] = json.loads(fp_lines[-1]) if fp_lines else {"tmux": [], "procs": []}
+    except Exception:
+        result["_fitq_proc"] = {"tmux": [], "procs": []}
+    try:
+        fw_lines = [l for l in sec.get("FITQ_WORK", []) if l.strip()]
+        parsed_fw = json.loads(fw_lines[-1]) if fw_lines else {}
+        if isinstance(parsed_fw, dict) and parsed_fw.get("work_dir"):
+            result["_fitq_work"] = parsed_fw
+    except Exception:
+        pass
     return result
 
 
@@ -2462,6 +3933,145 @@ def _counter_delta(prev: Optional[int], cur: Optional[int]) -> Optional[int]:
     return d if d >= 0 else None
 
 
+def _classify_route_hop(ip: str) -> Dict[str, str]:
+    """Classify a traceroute hop IP into carrier label, region, and route kind."""
+    if not ip or ip == "*":
+        return {"carrier": "No response", "region": "", "kind": "timeout"}
+    s = ip.strip().lower()
+    if (s.startswith("192.168.") or s.startswith("10.") or s.startswith("100.64.")
+            or s.startswith("fe80:") or s.startswith("127.")):
+        return {"carrier": "Local / LAN", "region": "Home", "kind": "local"}
+    # China Unicom (AS4837 / Beijing)
+    if (s.startswith("2408:8000:") or s.startswith("2408:820") or s.startswith("219.158.")
+            or s.startswith("114.241.") or s.startswith("125.33.") or s.startswith("124.65.")
+            or s.startswith("221.216.") or s.startswith("61.148.") or s.startswith("61.49.")):
+        return {"carrier": "China Unicom AS4837", "region": "China", "kind": "cn"}
+    if s.startswith("202.97.") or s.startswith("240e:"):
+        return {"carrier": "China Telecom", "region": "China", "kind": "cn"}
+    if s.startswith("221.183.") or s.startswith("2409:"):
+        return {"carrier": "China Mobile", "region": "China", "kind": "cn"}
+    # US / Trans-Pacific detour carriers
+    if s.startswith("62.115.") or s.startswith("213.248.") or s.startswith("2001:2000:"):
+        return {"carrier": "Arelion (Twelve99) AS1299", "region": "US Detour", "kind": "detour"}
+    if s.startswith("2001:470:") or s.startswith("72.52.") or s.startswith("184.105.") or s.startswith("216.66."):
+        return {"carrier": "Hurricane Electric AS6939", "region": "US Detour", "kind": "detour"}
+    if s.startswith("154.54.") or s.startswith("38.") or s.startswith("2001:550:"):
+        return {"carrier": "Cogent AS174", "region": "US Detour", "kind": "detour"}
+    if s.startswith("4.68.") or s.startswith("4.69."):
+        return {"carrier": "Lumen / Level3", "region": "US Detour", "kind": "detour"}
+    # Direct Korea ISPs
+    if s.startswith("112.174.") or s.startswith("211.233.") or s.startswith("1.208.") or s.startswith("211.40."):
+        return {"carrier": "KT Kornet AS4766", "region": "Korea", "kind": "direct"}
+    if s.startswith("1.213.") or s.startswith("203.233.") or s.startswith("165.243.") or s.startswith("210.114."):
+        return {"carrier": "LG U+ / Boranet AS3786", "region": "Korea", "kind": "direct"}
+    if s.startswith("210.180.") or s.startswith("115.68.") or s.startswith("211.115."):
+        return {"carrier": "SK Broadband AS9318", "region": "Korea", "kind": "direct"}
+    # International APAC transit
+    if s.startswith("129.250.") or s.startswith("2001:218:") or s.startswith("61.251."):
+        return {"carrier": "NTT Global AS2914", "region": "JP / KR", "kind": "intl"}
+    if s.startswith("63.218.") or s.startswith("2400:8800:"):
+        return {"carrier": "PCCW Global AS3491", "region": "APAC", "kind": "intl"}
+    if s.startswith("2403:e800:"):
+        return {"carrier": "Vultr / APAC Transit", "region": "APAC", "kind": "intl"}
+    # Vultr Seoul
+    if s.startswith("169.254."):
+        return {"carrier": "Vultr Gateway", "region": "Seoul KR", "kind": "vps"}
+    if (s.startswith("158.247.") or s.startswith("141.164.") or s.startswith("45.76.")
+            or s.startswith("45.32.") or s.startswith("2001:19f0:") or s.startswith("2401:c080:")):
+        return {"carrier": "Vultr Seoul AS20473", "region": "Seoul KR", "kind": "vps"}
+    return {"carrier": "Transit", "region": "", "kind": "transit"}
+
+
+def _parse_traceroute_b64(b64_str: str) -> Dict[str, Any]:
+    """Decode base64 traceroute output into structured, carrier-annotated hops."""
+    if not b64_str:
+        return {"hops": [], "carriers": [], "detour_carriers": [], "max_jump": None, "responded": 0, "total": 0}
+    try:
+        raw = base64.b64decode(b64_str).decode("utf-8", "replace")
+    except Exception:
+        return {"hops": [], "carriers": [], "detour_carriers": [], "max_jump": None, "responded": 0, "total": 0}
+    hops: List[Dict[str, Any]] = []
+    for line in raw.splitlines():
+        m = re.match(r"^\s*(\d+)\s+(.*)$", line)
+        if not m:
+            continue
+        hop_num = int(m.group(1))
+        rest = m.group(2).strip()
+        if not rest or rest.startswith("*"):
+            hops.append({"hop": hop_num, "ip": "*", "ms": None, "delta_ms": None,
+                         "carrier": "No response", "region": "", "kind": "timeout"})
+            continue
+        ip_m = re.search(r"([0-9a-fA-F:]*:[0-9a-fA-F:]+|\d+\.\d+\.\d+\.\d+)", rest)
+        ms_m = re.search(r"(\d+(?:\.\d+)?)\s*ms", rest)
+        ip = ip_m.group(1) if ip_m else "*"
+        ms = round(float(ms_m.group(1)), 1) if ms_m else None
+        cls = _classify_route_hop(ip)
+        hops.append({
+            "hop": hop_num, "ip": ip, "ms": ms, "delta_ms": None,
+            "carrier": cls["carrier"], "region": cls["region"], "kind": cls["kind"],
+        })
+    # Trim trailing consecutive timeout hops so the UI stays compact
+    while hops and hops[-1]["kind"] == "timeout":
+        hops.pop()
+    prev_ms: Optional[float] = None
+    max_jump: Optional[Dict[str, Any]] = None
+    carriers: List[str] = []
+    detour_carriers: List[str] = []
+    responded = 0
+    for h in hops:
+        if h["kind"] != "timeout":
+            responded += 1
+            c = h["carrier"]
+            if c not in ("No response", "Local / LAN") and (not carriers or carriers[-1] != c):
+                carriers.append(c)
+            if h["kind"] == "detour" and c not in detour_carriers:
+                detour_carriers.append(c)
+        if h["ms"] is not None:
+            if prev_ms is not None:
+                delta = round(h["ms"] - prev_ms, 1)
+                h["delta_ms"] = delta
+                if max_jump is None or delta > max_jump["delta_ms"]:
+                    max_jump = {"hop": h["hop"], "ip": h["ip"], "carrier": h["carrier"],
+                                "ms": h["ms"], "delta_ms": delta}
+            prev_ms = h["ms"]
+    return {
+        "hops": hops,
+        "carriers": carriers,
+        "detour_carriers": detour_carriers,
+        "max_jump": max_jump,
+        "responded": responded,
+        "total": len(hops),
+    }
+
+
+def _route_verdict(ping_ms: Optional[float], outbound: Dict[str, Any], ret: Dict[str, Any]) -> Dict[str, Any]:
+    detours = list(dict.fromkeys((outbound.get("detour_carriers") or []) + (ret.get("detour_carriers") or [])))
+    if detours or (ping_ms is not None and ping_ms >= 150.0):
+        reason = ("Return/transit detour via " + ", ".join(detours)) if detours else f"High RTT ({ping_ms:.0f} ms) indicates non-direct routing"
+        return {"status": "detour", "label": "US DETOUR" if detours else "HIGH RTT DETOUR", "reason": reason, "detour_carriers": detours}
+    if ping_ms is not None and ping_ms >= 90.0:
+        return {"status": "elevated", "label": "INDIRECT", "reason": f"Elevated RTT ({ping_ms:.0f} ms)", "detour_carriers": []}
+    if ping_ms is not None:
+        return {"status": "direct", "label": "DIRECT", "reason": f"Direct regional path ({ping_ms:.0f} ms)", "detour_carriers": []}
+    return {"status": "unknown", "label": "PROBING", "reason": "Waiting for route trace", "detour_carriers": []}
+
+
+def _fancyss_proto_name(node_type: str, node_name: str) -> str:
+    t = str(node_type or "").strip()
+    n = str(node_name or "").lower()
+    if t == "8" or "hy2" in n or "hysteria" in n:
+        return "Hysteria2"
+    if t == "5" or "vless" in n or "reality" in n:
+        return "VLESS"
+    if t == "3" or "vmess" in n:
+        return "VMess"
+    if t == "4" or "trojan" in n:
+        return "Trojan"
+    if t == "0" or "ss" in n:
+        return "Shadowsocks"
+    return "Proxy"
+
+
 def poll_vps() -> Dict[str, Any]:
     now = time.time()
     ts = int(now)
@@ -2496,9 +4106,12 @@ def poll_vps() -> Dict[str, Any]:
             "state": "unknown", "sub": "", "running": False, "restarts": None,
             "pid": None, "started_ts": None, "uptime_s": None, "rss_kb": None,
             "cpu_pct": None, "conns": None, "conns_v6": None, "listen": None,
-            "dns_errs_1h": None,
+            "listen_8443": None, "out_conns_v4": None, "out_conns_v6": None,
+            "dns_errs_1h": None, "dial_timeouts_1h": None,
         },
         "security": _empty_security(),
+        "route_return": {"ts": None, "v4": None, "v6": None},
+        "egress_probes": {"ts": None, "targets": []},
     }
     host = str(VPS_CFG.get("ssh_host") or VPS_CFG.get("ip") or "").strip()
     user = str(VPS_CFG.get("ssh_user") or "monitor").strip()
@@ -2584,7 +4197,7 @@ def poll_vps() -> Dict[str, Any]:
     result["xray"] = {
         "state": state,
         "sub": x.get("SUB_STATE") or "",
-        "running": state == "active" and pid > 0 and listen_443 > 0,
+        "running": state == "active" and pid > 0 and (listen_443 > 0 or (_opt_int(x, "LISTEN_8443") or 0) > 0),
         "restarts": _opt_int(x, "NRESTARTS"),
         "pid": pid or None,
         "started_ts": active_since,
@@ -2594,7 +4207,11 @@ def poll_vps() -> Dict[str, Any]:
         "conns": _opt_int(x, "CONNS_443"),
         "conns_v6": _opt_int(x, "CONNS_443_V6"),
         "listen": listen_443,
+        "listen_8443": _opt_int(x, "LISTEN_8443"),
+        "out_conns_v4": _opt_int(x, "OUT_CONNS_V4"),
+        "out_conns_v6": _opt_int(x, "OUT_CONNS_V6"),
         "dns_errs_1h": _opt_int(x, "DNS_ERRS_1H"),
+        "dial_timeouts_1h": _opt_int(x, "DIAL_TIMEOUTS_1H"),
     }
 
     # --- SSH scanner + Fail2ban section (from the probe's SECURITY block) ---
@@ -2609,6 +4226,20 @@ def poll_vps() -> Dict[str, Any]:
         ssh_out["ips_1h"] = _opt_int(sec, "SSH_IPS_1H") or 0
         ssh_out["ips_24h"] = _opt_int(sec, "SSH_IPS_24H") or 0
         ssh_out["users_24h"] = _opt_int(sec, "SSH_USERS_24H") or 0
+        ssh_out["ufw_1h"] = _opt_int(sec, "SSH_UFW_1H") or 0
+        ssh_out["ufw_24h"] = _opt_int(sec, "SSH_UFW_24H") or 0
+        ssh_out["ufw_ips_24h"] = _opt_int(sec, "SSH_UFW_IPS_24H") or 0
+        ssh_out["sshd_fail_1h"] = _opt_int(sec, "SSH_SSHD_FAIL_1H") or 0
+        ssh_out["sshd_fail_24h"] = _opt_int(sec, "SSH_SSHD_FAIL_24H") or 0
+        ssh_out["accepted_24h"] = _opt_int(sec, "SSH_ACCEPTED_24H") or 0
+        ssh_out["posture"] = {
+            "mode": str(sec.get("SSH_POSTURE_MODE") or ""),
+            "public_closed": sec.get("SSH_PUBLIC_CLOSED") == "1",
+            "key_only": sec.get("SSH_KEY_ONLY") == "1",
+            "ts_ip": str(sec.get("SSH_TS_IP") or VPS_CFG.get("ts_ip") or ""),
+            "allow_users": [u.strip() for u in str(sec.get("SSH_ALLOW_USERS") or "").split(",") if u.strip()],
+            "max_tries": _opt_int(sec, "SSH_MAX_TRIES"),
+        }
 
         def _json_val(key: str, fallback: Any) -> Any:
             try:
@@ -2616,6 +4247,25 @@ def poll_vps() -> Dict[str, Any]:
             except Exception:
                 return fallback
             return v if isinstance(v, type(fallback)) else fallback
+
+        for item in _json_val("SSH_ACCEPTED_BY_SRC", []):
+            if isinstance(item, list) and len(item) >= 4:
+                try:
+                    ssh_out["accepted_by_src"].append({
+                        "user": str(item[0]), "ip": str(item[1]),
+                        "count": int(item[2] or 0), "last_ts": int(item[3] or 0),
+                    })
+                except Exception:
+                    pass
+        for item in _json_val("SSH_ACTIVE_SESSIONS", []):
+            if isinstance(item, list) and len(item) >= 2:
+                try:
+                    ssh_out["active_sessions"].append({
+                        "user": str(item[0]), "ip": str(item[1]),
+                        "since": str(item[2] if len(item) > 2 else ""),
+                    })
+                except Exception:
+                    pass
 
         for item in _json_val("SSH_TOP_IPS", []):
             if isinstance(item, list) and len(item) >= 3:
@@ -2660,6 +4310,26 @@ def poll_vps() -> Dict[str, Any]:
         f2b_out["log_bans"] = _opt_int(sec, "F2B_LOG_BAN_COUNT") or 0
         f2b_out["log_unbans"] = _opt_int(sec, "F2B_LOG_UNBAN_COUNT") or 0
         result["security"] = sec_out
+
+    rt = kv.get("ROUTE", {})
+    if rt:
+        result["route_return"] = {
+            "ts": _opt_int(rt, "ROUTE_TS"),
+            "v4": _parse_traceroute_b64(rt.get("ROUTE_RET_V4_B64") or ""),
+            "v6": _parse_traceroute_b64(rt.get("ROUTE_RET_V6_B64") or ""),
+        }
+        eg_targets = []
+        if rt.get("EGRESS_PROBES"):
+            try:
+                parsed_eg = json.loads(rt["EGRESS_PROBES"])
+                if isinstance(parsed_eg, list):
+                    eg_targets = parsed_eg
+            except Exception:
+                pass
+        result["egress_probes"] = {
+            "ts": _opt_int(rt, "EGRESS_PROBE_TS"),
+            "targets": eg_targets,
+        }
 
     # Rates from counter deltas
     prev = VPS_PREV_RAW
@@ -2715,6 +4385,9 @@ def _empty_security() -> Dict[str, Any]:
         "available": False,
         "ssh": {
             "events_1h": 0, "events_24h": 0, "ips_1h": 0, "ips_24h": 0, "users_24h": 0,
+            "ufw_1h": 0, "ufw_24h": 0, "ufw_ips_24h": 0, "sshd_fail_1h": 0, "sshd_fail_24h": 0,
+            "accepted_24h": 0, "accepted_by_src": [], "active_sessions": [],
+            "posture": {"mode": "", "public_closed": False, "key_only": False, "ts_ip": "", "allow_users": [], "max_tries": None},
             "top_ips": [], "top_users": [], "kinds": {},
         },
         "fail2ban": {
@@ -2758,8 +4431,12 @@ def poll_router() -> Dict[str, Any]:
         "memory": {"total_kb": None, "used_kb": None, "avail_kb": None},
         "ping4_ms": None,
         "ping6_ms": None,
+        "wan_v4": "",
+        "wan_v6": "",
+        "route_outbound": {"ts": None, "v4": None, "v6": None},
         "fancyss": {
-            "enabled": False, "mode": "", "node_id": "", "node_name": "", "node_server": "",
+            "enabled": False, "mode": "", "node_id": "", "node_name": "", "node_type": "",
+            "node_proto": "", "node_server": "", "node_port": "", "node_cg": "",
             "failover_enable": False, "failover_strategy": "", "backup_id": "", "backup_name": "",
             "xray_running": False, "xray_pid": None,
             "health_age_s": None,
@@ -2782,11 +4459,14 @@ def poll_router() -> Dict[str, Any]:
     f = kv.get("FANCYSS", {})
     hl = kv.get("HEALTH", {})
     pg = kv.get("PING", {})
+    rt = kv.get("ROUTE", {})
 
     mem_total = _opt_int(r, "MEM_TOTAL_KB") or 0
     mem_avail = _opt_int(r, "MEM_AVAIL_KB")
     mem_used = max(0, mem_total - mem_avail) if (mem_total and mem_avail is not None) else None
     load_parts = (r.get("LOAD") or "").split()
+    node_name = f.get("NODE_NAME") or ""
+    node_type = f.get("NODE_TYPE") or ""
     result.update({
         "online": True,
         "model": r.get("MODEL") or result["model"],
@@ -2796,12 +4476,23 @@ def poll_router() -> Dict[str, Any]:
         "memory": {"total_kb": mem_total or None, "used_kb": mem_used, "avail_kb": mem_avail},
         "ping4_ms": safe_float(pg.get("PING4_MS", "")),
         "ping6_ms": safe_float(pg.get("PING6_MS", "")),
+        "wan_v4": r.get("WAN_V4") or "",
+        "wan_v6": r.get("WAN_V6") or "",
+        "route_outbound": {
+            "ts": _opt_int(rt, "ROUTE_TS"),
+            "v4": _parse_traceroute_b64(rt.get("ROUTE_OUT_V4_B64") or ""),
+            "v6": _parse_traceroute_b64(rt.get("ROUTE_OUT_V6_B64") or ""),
+        },
         "fancyss": {
             "enabled": (f.get("ENABLE") or "") == "1",
             "mode": f.get("MODE") or "",
             "node_id": f.get("NODE_ID") or "",
-            "node_name": f.get("NODE_NAME") or "",
+            "node_name": node_name,
+            "node_type": node_type,
+            "node_proto": _fancyss_proto_name(node_type, node_name),
             "node_server": f.get("NODE_SERVER") or "",
+            "node_port": f.get("NODE_PORT") or "",
+            "node_cg": f.get("NODE_CG") or "",
             "failover_enable": (f.get("FAILOVER_ENABLE") or "") == "1",
             "failover_strategy": f.get("FAILOVER_STRATEGY") or "",
             "backup_id": f.get("BACKUP_ID") or "",
@@ -3004,6 +4695,42 @@ def build_vps_summary() -> Dict[str, Any]:
         "pool_gb": VPS_CFG.get("bandwidth_pool_gb"),
         "overage_usd_per_gb": VPS_CFG.get("bandwidth_overage_usd_per_gb"),
     }
+    rc_live = (router or {}).get("fancyss") or {}
+    r_out = (router or {}).get("route_outbound") or {}
+    v_ret = (vps or {}).get("route_return") or {}
+    out_v4 = r_out.get("v4") or {}
+    out_v6 = r_out.get("v6") or {}
+    ret_v4 = v_ret.get("v4") or {}
+    ret_v6 = v_ret.get("v6") or {}
+    p4 = (router or {}).get("ping4_ms")
+    p6 = (router or {}).get("ping6_ms")
+    srv = str(rc_live.get("node_server") or "")
+    nname = str(rc_live.get("node_name") or "")
+    active_family = "v6" if (":" in srv or "ipv6" in nname.lower()) else "v4"
+    route_info = {
+        "active_family": active_family,
+        "active_proto": rc_live.get("node_proto") or "",
+        "active_port": rc_live.get("node_port") or "",
+        "active_cg": rc_live.get("node_cg") or "",
+        "active_server": srv,
+        "wan_v4": (router or {}).get("wan_v4") or "",
+        "wan_v6": (router or {}).get("wan_v6") or "",
+        "out_ts": r_out.get("ts"),
+        "ret_ts": v_ret.get("ts"),
+        "v4": {
+            "ping_ms": p4,
+            "outbound": out_v4,
+            "ret": ret_v4,
+            "verdict": _route_verdict(p4, out_v4, ret_v4),
+        },
+        "v6": {
+            "ping_ms": p6,
+            "outbound": out_v6,
+            "ret": ret_v6,
+            "verdict": _route_verdict(p6, out_v6, ret_v6),
+        },
+        "egress": (vps or {}).get("egress_probes") or {"ts": None, "targets": []},
+    }
     return {
         "server_ts": int(now),
         "ts": last_ts,
@@ -3012,6 +4739,7 @@ def build_vps_summary() -> Dict[str, Any]:
         "meta": meta,
         "vps": vps,
         "router": router,
+        "route": route_info,
         "cost": cost,
         "bandwidth": bandwidth,
     }
@@ -3155,7 +4883,7 @@ def rebuild_overview_cache() -> None:
     for n in NODES:
         d = LIVE_STATE.get(n["id"])
         if d:
-            nodes_out.append(d)
+            nodes_out.append({k: v for k, v in d.items() if not k.startswith("_fitq_")})
         else:
             nodes_out.append(
                 {
@@ -3199,6 +4927,1383 @@ def rebuild_overview_cache() -> None:
     OVERVIEW_CACHE["etag"] = etag
 
 
+
+def _build_fitq_layer_state(n_layers: int, offload_seq: List[int], carry_layers: List[int],
+                            chunk_completed_now: bool = False,
+                            act_spill_count: int = 0) -> Dict[str, Any]:
+    """Compute exact per-layer fwd/bwd state for the active chunk.
+    States: 0=pending, 1=fwd_active, 2=fwd_done, 3=bwd_active, 4=bwd_done.
+    Works both with --offload-experts always (offload_seq) and --offload-experts never (act_spill + carry_layers).
+    """
+    states = [0] * n_layers
+    carry_set = {li for li in carry_layers if 0 <= li < n_layers}
+    n_vis = len(offload_seq)
+    phase = "pending"
+    active_layer = None
+
+    if chunk_completed_now:
+        return {
+            "states": [4] * n_layers,
+            "phase": "chunk_done",
+            "active_layer": None,
+            "visits": n_layers * 2,
+            "total_visits": n_layers * 2,
+        }
+
+    if n_vis == 0:
+        # --offload-experts never: derive exact progress from active carry files and act_spill files
+        if carry_set:
+            phase = "backward"
+            for i in range(n_layers):
+                states[i] = 2
+            for li in carry_set:
+                states[li] = 4
+            next_li = min(carry_set) - 1
+            if next_li >= 0:
+                states[next_li] = 3
+                active_layer = next_li
+            else:
+                active_layer = 0
+            visits = min(n_layers * 2, n_layers + len(carry_set) + (1 if next_li >= 0 else 0))
+            return {
+                "states": states,
+                "phase": phase,
+                "active_layer": active_layer,
+                "visits": visits,
+                "total_visits": n_layers * 2,
+            }
+        if act_spill_count > 0:
+            fwd_done = min(n_layers, int(act_spill_count))
+            for i in range(fwd_done):
+                states[i] = 2
+            if fwd_done < n_layers:
+                phase = "forward"
+                states[fwd_done] = 1
+                active_layer = fwd_done
+            else:
+                phase = "backward"
+                states[n_layers - 1] = 3
+                active_layer = n_layers - 1
+            return {
+                "states": states,
+                "phase": phase,
+                "active_layer": active_layer,
+                "visits": min(n_layers * 2, fwd_done + (1 if fwd_done < n_layers else 0)),
+                "total_visits": n_layers * 2,
+            }
+        return {"states": states, "phase": "pending", "active_layer": None, "visits": 0, "total_visits": n_layers * 2}
+
+    if n_vis <= n_layers:
+        phase = "forward"
+        for idx, li in enumerate(offload_seq):
+            if 0 <= li < n_layers:
+                states[li] = 1 if idx == n_vis - 1 else 2
+        if offload_seq:
+            active_layer = offload_seq[-1]
+    else:
+        phase = "backward"
+        for i in range(n_layers):
+            states[i] = 2
+        bwd_seq = offload_seq[n_layers:]
+        for idx, li in enumerate(bwd_seq):
+            if 0 <= li < n_layers:
+                states[li] = 3 if idx == len(bwd_seq) - 1 else 4
+        if bwd_seq:
+            active_layer = bwd_seq[-1]
+
+    for li in carry_set:
+        states[li] = 4
+
+    return {
+        "states": states,
+        "phase": phase,
+        "active_layer": active_layer,
+        "visits": min(n_layers * 2, n_vis),
+        "total_visits": n_layers * 2,
+    }
+
+
+def _enrich_fitq_p2_run(key: str, node_id: str, label: str, session_name: str,
+                        raw_run: Dict[str, Any], proc_info: Dict[str, Any],
+                        node_live: Dict[str, Any], now_f: float) -> Dict[str, Any]:
+    log = raw_run.get("log") or {}
+    carry = raw_run.get("carry") or {}
+    out = raw_run.get("out") or {}
+    exit_code = raw_run.get("exit_code")
+    if exit_code is None and log.get("end_rc") is not None:
+        exit_code = log.get("end_rc")
+
+    n_layers = int(log.get("layers") or 40)
+    chunk_rows = max(1, int(log.get("chunk_rows") or 16))
+    total_rows = int(log.get("total_rows") or 256)
+    total_chunks = max(1, (total_rows + chunk_rows - 1) // chunk_rows)
+    completed_chunks = log.get("chunks") or []
+    n_done = len(completed_chunks)
+    active_tag = f"r{(n_done + 1) * chunk_rows}"
+    carry_matches_active = (carry.get("tag") == active_tag)
+    carry_layers = (carry.get("layers_done") or []) if carry_matches_active else []
+    offload_seq = log.get("offload_cur_seq") or []
+    act_spill_count = int((out.get("act_spill") or {}).get("count") or 0)
+    hout_done = bool(raw_run.get("hout_done"))
+    saved = log.get("saved") or []
+
+    # Match running process & tmux
+    tmux_match = next((t for t in (proc_info.get("tmux") or []) if t.get("name") == session_name), None)
+    pid_match = next((p for p in (proc_info.get("procs") or []) if p.get("module") == "fitq.budget.fisher_sens"), None)
+
+    is_done = (exit_code == 0) or (hout_done and bool(saved))
+    is_failed = (exit_code is not None and exit_code != 0)
+    is_running = pid_match is not None
+
+    if is_done:
+        status = "done"
+    elif is_failed:
+        status = "failed"
+    elif is_running:
+        status = "running"
+    elif log.get("exists"):
+        status = "missing"
+    else:
+        status = "pending"
+
+    layer_info = _build_fitq_layer_state(
+        n_layers, offload_seq, carry_layers,
+        chunk_completed_now=is_done, act_spill_count=act_spill_count,
+    )
+    if is_done:
+        pct = 100.0
+    else:
+        cur_frac = (layer_info["visits"] / float(n_layers * 2)) if n_layers > 0 else 0.0
+        pct = min(99.9, ((n_done + cur_frac) / float(max(1, total_chunks))) * 100.0)
+
+    # Measured throughput & live ETA (prefer post-resume pace when available)
+    eta_s = None
+    eta_basis = "Collecting pace..."
+    rate_bwd_s = carry.get("median_bwd_s")
+    avg_chunk_s = None
+    chunk_est_s = None
+    start_ts = log.get("start_ts") or (tmux_match.get("created_ts") if tmux_match else None)
+    resume_ts = log.get("resume_start_ts") or start_ts
+    end_ts = log.get("end_ts")
+    if is_done:
+        stop_ts = end_ts or log.get("mtime") or now_f
+        elapsed_s = max(0, int(stop_ts - start_ts)) if start_ts else 0
+    else:
+        elapsed_s = int(now_f - start_ts) if start_ts else (pid_match.get("elapsed_s") if pid_match else 0)
+    sess_elapsed_s = int(now_f - resume_ts) if resume_ts else elapsed_s
+    cur_sess = int(log.get("session_idx") or 0)
+    recent_chunks = [c for c in completed_chunks if int(c.get("session") or 0) == cur_sess] if cur_sess > 0 else completed_chunks
+
+    if is_done:
+        eta_s = 0
+        eta_basis = "Completed"
+    elif recent_chunks:
+        durs = [float(c.get("fwd_s", 0)) + float(c.get("head_s", 0)) + float(c.get("bwd_s", 0)) for c in recent_chunks]
+        durs = [d for d in durs if d > 10.0]
+        if durs:
+            avg_chunk_s = sum(durs) / len(durs)
+            cur_chunk_spent = max(0.0, sess_elapsed_s - float(recent_chunks[-1].get("elapsed_s", 0)))
+            if rate_bwd_s and carry_matches_active and layer_info["phase"] == "backward" and len(carry_layers) >= 2:
+                rem_cur = max(0, n_layers - len(carry_layers)) * float(rate_bwd_s)
+            else:
+                rem_cur = max(0.0, avg_chunk_s - cur_chunk_spent)
+            rem_future = max(0, total_chunks - n_done - 1) * avg_chunk_s
+            eta_s = int(rem_cur + rem_future)
+            eta_basis = f"Current session pace ({len(durs)} chunk(s), {avg_chunk_s / 3600.0:.2f} h/chunk)"
+    elif is_running and carry_matches_active and rate_bwd_s and len(carry_layers) >= 3:
+        bwd_done_cnt = len(carry_layers)
+        bwd_rem = max(0, n_layers - bwd_done_cnt)
+        fwd_est_total_s = max(300.0, min(1200.0, sess_elapsed_s - bwd_done_cnt * float(rate_bwd_s)))
+        chunk_est_s = fwd_est_total_s + n_layers * float(rate_bwd_s)
+        avg_chunk_s = chunk_est_s
+        rem_cur = bwd_rem * float(rate_bwd_s)
+        rem_future = max(0, total_chunks - n_done - 1) * chunk_est_s
+        eta_s = int(rem_cur + rem_future)
+        eta_basis = f"Live carry pace: {float(rate_bwd_s):.0f}s/bwd layer ({chunk_est_s / 3600.0:.2f} h/chunk)"
+    elif n_done > 0:
+        durs = [float(c.get("fwd_s", 0)) + float(c.get("head_s", 0)) + float(c.get("bwd_s", 0)) for c in completed_chunks]
+        durs = [d for d in durs if d > 10.0]
+        if durs:
+            avg_chunk_s = sum(durs) / len(durs)
+            rem_cur = max(0.0, (1.0 - (layer_info["visits"] / float(max(1, n_layers * 2)))) * avg_chunk_s)
+            rem_future = max(0, total_chunks - n_done - 1) * avg_chunk_s
+            eta_s = int(rem_cur + rem_future)
+            eta_basis = f"Measured from {len(durs)} completed chunk(s) ({avg_chunk_s / 3600.0:.2f} h/chunk)"
+    elif is_running and layer_info["visits"] >= 4 and elapsed_s > 60:
+        visits = layer_info["visits"]
+        per_visit = elapsed_s / float(visits)
+        chunk_est_s = per_visit * (n_layers * 2)
+        eta_s = int(max(0.0, (n_layers * 2 - visits) * per_visit) + max(0, total_chunks - 1) * chunk_est_s)
+        eta_basis = f"Live visit pace: {per_visit / 60.0:.2f} min/layer visit"
+
+    # Memory / OOM safety
+    mem = node_live.get("memory") or {}
+    gpu = node_live.get("gpu") or {}
+    avail_gib = round(mem["avail_mib"] / 1024.0, 1) if mem.get("avail_mib") is not None else None
+    used_gib = round(mem["used_mib"] / 1024.0, 1) if mem.get("used_mib") is not None else None
+    total_gib = round(mem["total_mib"] / 1024.0, 1) if mem.get("total_mib") is not None else None
+    swap_used_gib = round(mem["swap_used_mib"] / 1024.0, 1) if mem.get("swap_used_mib") is not None else None
+    swap_total_gib = round(mem["swap_total_mib"] / 1024.0, 1) if mem.get("swap_total_mib") is not None else None
+    vm_rss_gib = round(pid_match["vm_rss_kb"] / (1024.0 * 1024.0), 1) if pid_match and pid_match.get("vm_rss_kb") is not None else None
+    vm_hwm_gib = round(pid_match["vm_hwm_kb"] / (1024.0 * 1024.0), 1) if pid_match and pid_match.get("vm_hwm_kb") is not None else None
+    vm_swap_gib = round(pid_match["vm_swap_kb"] / (1024.0 * 1024.0), 1) if pid_match and pid_match.get("vm_swap_kb") is not None else None
+
+    alerts = []
+    if is_failed:
+        alerts.append({"level": "crit", "msg": f"Exited with rc={exit_code}"})
+    elif status == "missing":
+        alerts.append({"level": "crit", "msg": "Process not running (no .exit=0 found)"})
+    if is_running and avail_gib is not None:
+        if avail_gib < 8.0:
+            alerts.append({"level": "crit", "msg": f"OOM RISK: MemAvailable {avail_gib:.1f} GiB (< 8 GiB)"})
+        elif avail_gib < 15.0:
+            alerts.append({"level": "warn", "msg": f"Low unified RAM: MemAvailable {avail_gib:.1f} GiB (< 15 GiB)"})
+    if is_running and swap_used_gib is not None and swap_used_gib >= 10.0:
+        alerts.append({"level": "warn", "msg": f"High swap usage: {swap_used_gib:.1f} GiB"})
+    if is_running and node_live.get("online") and gpu.get("util") is not None and gpu.get("util") < 10 and (log.get("mtime") and (now_f - log["mtime"]) > 600):
+        alerts.append({"level": "warn", "msg": "GPU idle <10% and log unchanged >10m"})
+
+    return {
+        "key": key,
+        "node_id": node_id,
+        "label": label,
+        "session": session_name,
+        "tmux_active": tmux_match is not None,
+        "status": status,
+        "exit_code": exit_code,
+        "pid": pid_match.get("pid") if pid_match else None,
+        "elapsed_s": elapsed_s,
+        "start_iso": log.get("start_iso"),
+        "log_mtime": log.get("mtime"),
+        "config": log.get("config") or {},
+        "chunk_idx": min(total_chunks, n_done + 1) if not is_done else total_chunks,
+        "chunks_done": n_done,
+        "total_chunks": total_chunks,
+        "completed_chunks": completed_chunks,
+        "pct": round(pct, 1),
+        "layer_info": layer_info,
+        "carry": {
+            "tag": carry.get("tag"),
+            "count": carry.get("count", 0),
+            "bytes": carry.get("bytes", 0),
+            "latest_layer": carry.get("latest_layer"),
+            "latest_mtime": carry.get("latest_mtime"),
+            "median_bwd_s": rate_bwd_s,
+        },
+        "act_spill": out.get("act_spill") or {},
+        "hout_done": hout_done,
+        "warnings": log.get("warnings") or [],
+        "errors": log.get("errors") or [],
+        "saved": saved,
+        "tail": log.get("tail") or [],
+        "eta_s": eta_s,
+        "eta_basis": eta_basis,
+        "avg_chunk_s": round(avg_chunk_s, 1) if avg_chunk_s else None,
+        "chunk_est_s": round(chunk_est_s, 1) if chunk_est_s else None,
+        "memory": {
+            "total_gib": total_gib,
+            "used_gib": used_gib,
+            "avail_gib": avail_gib,
+            "swap_used_gib": swap_used_gib,
+            "swap_total_gib": swap_total_gib,
+            "vm_rss_gib": vm_rss_gib,
+            "vm_hwm_gib": vm_hwm_gib,
+            "vm_swap_gib": vm_swap_gib,
+        },
+        "gpu": {
+            "util": gpu.get("util"),
+            "temp": gpu.get("temp"),
+            "power": gpu.get("power"),
+            "clock": gpu.get("clock"),
+        },
+        "disk": node_live.get("disk") or {},
+        "online": bool(node_live.get("online")),
+        "alerts": alerts,
+    }
+
+
+def _enrich_fitq_p3_node(role: str, node_id: str, label: str, session_name: str,
+                         hostname: str, log_info: Dict[str, Any], exit_code: Any,
+                         proc_info: Dict[str, Any], node_live: Dict[str, Any],
+                         claims: List[Dict[str, Any]], host_phases: Optional[Dict[str, Any]],
+                         worker_hb: Optional[Dict[str, Any]], now_f: float,
+                         host_jobs_count: int = 0) -> Dict[str, Any]:
+    tmux_names = [t.get("name") for t in (proc_info.get("tmux") or [])]
+    tmux_active = session_name in tmux_names
+    pid_match = next(
+        (p for p in (proc_info.get("procs") or []) if p.get("module") == "fitq.convert.driver"),
+        None,
+    )
+    live_pid = pid_match.get("pid") if pid_match else None
+    mem_raw = node_live.get("memory") or {}
+    gpu_raw = node_live.get("gpu") or {}
+    disk_raw = node_live.get("disk") or {}
+    avail_gib = round(mem_raw["avail_mib"] / 1024.0, 2) if mem_raw.get("avail_mib") is not None else None
+    used_gib = round(mem_raw["used_mib"] / 1024.0, 2) if mem_raw.get("used_mib") is not None else None
+    total_gib = round(mem_raw["total_mib"] / 1024.0, 2) if mem_raw.get("total_mib") is not None else None
+    swap_used_gib = round(mem_raw["swap_used_mib"] / 1024.0, 2) if mem_raw.get("swap_used_mib") is not None else None
+    vm_rss_gib = round(pid_match["vm_rss_kb"] / (1024.0 * 1024.0), 2) if pid_match and pid_match.get("vm_rss_kb") is not None else None
+    vm_hwm_gib = round(pid_match["vm_hwm_kb"] / (1024.0 * 1024.0), 2) if pid_match and pid_match.get("vm_hwm_kb") is not None else None
+    vm_swap_gib = round(pid_match["vm_swap_kb"] / (1024.0 * 1024.0), 2) if pid_match and pid_match.get("vm_swap_kb") is not None else None
+    gpu_mem_gib = round(gpu_raw["mem_mib"] / 1024.0, 2) if gpu_raw.get("mem_mib") is not None else None
+
+    active_claims = []
+    done_claims = []
+    stale_claims = []
+    for cl in claims:
+        if cl.get("done"):
+            done_claims.append(cl)
+        elif live_pid is not None and cl.get("pid") == live_pid:
+            active_claims.append(cl)
+        else:
+            stale_claims.append(cl)
+
+    hb_age_s = None
+    if worker_hb and worker_hb.get("t_active") is not None:
+        hb_age_s = max(0, int(now_f - float(worker_hb["t_active"])))
+
+    if pid_match is not None:
+        status = "running"
+    elif exit_code == 0 or log_info.get("end_rc") == 0:
+        status = "done"
+    elif (exit_code is not None and exit_code != 0) or (log_info.get("end_rc") not in (None, 0)):
+        status = "failed"
+    elif log_info.get("exists"):
+        status = "stopped"
+    else:
+        status = "pending"
+
+    elapsed_s = pid_match.get("elapsed_s") if pid_match else None
+    if elapsed_s is None and log_info.get("elapsed_s") is not None:
+        elapsed_s = int(log_info["elapsed_s"])
+    elif elapsed_s is None and log_info.get("start_ts") is not None:
+        elapsed_s = max(0, int(now_f - int(log_info["start_ts"])))
+
+    alerts = []
+    if status == "failed":
+        rc_val = exit_code if exit_code is not None else log_info.get("end_rc")
+        alerts.append({"level": "crit", "node": node_id, "msg": f"{label} convert exited with rc={rc_val}"})
+    elif status == "stopped" and role == "lead":
+        alerts.append({"level": "crit", "node": node_id, "msg": f"{label} driver process stopped unexpectedly"})
+    elif status == "stopped" and role == "worker":
+        alerts.append({"level": "warn", "node": node_id, "msg": f"{label} worker process not running"})
+    if status == "running" and avail_gib is not None:
+        if avail_gib < 8.0:
+            alerts.append({"level": "crit", "node": node_id, "msg": f"{label} low RAM: {avail_gib:.1f} GiB free"})
+        elif avail_gib < 15.0:
+            alerts.append({"level": "warn", "node": node_id, "msg": f"{label} tight RAM: {avail_gib:.1f} GiB free"})
+    if status == "running" and swap_used_gib is not None and swap_used_gib >= 10.0:
+        alerts.append({"level": "warn", "node": node_id, "msg": f"{label} swap high: {swap_used_gib:.1f} GiB"})
+    if status == "running" and role == "worker" and hb_age_s is not None and hb_age_s > 900:
+        alerts.append({"level": "warn", "node": node_id, "msg": f"{label} heartbeat stale ({hb_age_s // 60}m ago)"})
+    errs = log_info.get("errors") or []
+    if errs:
+        alerts.append({"level": "warn", "node": node_id, "msg": f"{label} log error: {errs[-1][:140]}"})
+
+    return {
+        "role": role,
+        "node_id": node_id,
+        "label": label,
+        "hostname": hostname,
+        "session": session_name,
+        "tmux_active": tmux_active,
+        "status": status,
+        "exit_code": exit_code if exit_code is not None else log_info.get("end_rc"),
+        "pid": live_pid,
+        "cpu_pct": pid_match.get("cpu_pct") if pid_match else None,
+        "elapsed_s": elapsed_s,
+        "first_start_iso": log_info.get("first_start_iso"),
+        "start_iso": log_info.get("start_iso"),
+        "restarts": int(log_info.get("restarts") or 0),
+        "prev_errors": int(log_info.get("prev_errors") or 0),
+        "jobs_count": int(host_jobs_count or 0),
+        "log_mtime": log_info.get("mtime"),
+        "last_activity": log_info.get("last_activity"),
+        "hb_age_s": hb_age_s,
+        "claims": active_claims,
+        "claims_done_count": len(done_claims),
+        "claims_stale_count": len(stale_claims),
+        "phases": host_phases or {},
+        "memory": {
+            "total_gib": total_gib, "used_gib": used_gib, "avail_gib": avail_gib,
+            "swap_used_gib": swap_used_gib, "vm_rss_gib": vm_rss_gib,
+            "vm_hwm_gib": vm_hwm_gib, "vm_swap_gib": vm_swap_gib,
+        },
+        "gpu": {
+            "util": gpu_raw.get("util"), "temp": gpu_raw.get("temp"),
+            "power": gpu_raw.get("power"),
+            "clock_gr": gpu_raw.get("clock") or gpu_raw.get("clock_gr"),
+            "mem_gib": gpu_mem_gib,
+        },
+        "disk": disk_raw,
+        "online": bool(node_live.get("online", True)),
+        "errors": errs,
+        "tail": log_info.get("tail") or [],
+        "alerts": alerts,
+    }
+
+
+def _enrich_fitq_p4_node(role: str, node_id: str, label: str, session_name: str,
+                         shard_idx: int, num_shards: int, e_log: Dict[str, Any],
+                         e_exit: Optional[int], proc_info: Dict[str, Any],
+                         host_state: Dict[str, Any], plan_meta: Optional[Dict[str, Any]],
+                         shard_info: Optional[Dict[str, Any]], spill_info: Optional[Dict[str, Any]],
+                         ms_done: bool, layers_total: int, now_f: float) -> Dict[str, Any]:
+    ps_list = (proc_info.get("procs") or []) if isinstance(proc_info, dict) else []
+    tmux_list = (proc_info.get("tmux") or []) if isinstance(proc_info, dict) else []
+    has_tmux = any((t.get("name") or "") == session_name or (role == "lead" and (t.get("name") or "").startswith("fitq_phase4_msi")) or (role == "worker" and (t.get("name") or "").startswith("fitq_phase4_asus")) for t in tmux_list)
+    eval_proc = next((p for p in ps_list if p.get("module") == "fitq eval"), None)
+    bkp_proc = next((p for p in ps_list if p.get("module") == "rsync_backup"), None) if role == "lead" else None
+
+    shard_spec = f"{shard_idx}/{num_shards}" if num_shards >= 2 else "1/1"
+    e_rc = e_exit if e_exit is not None else e_log.get("eval_rc")
+    shard_saved = bool((shard_info is not None) or e_log.get("shard_saved"))
+    waiting_remote = e_log.get("waiting_remote") or []
+    plan_state = e_log.get("plan_state")
+
+    # Assigned row ranges from plan_meta.json
+    assigned_passes = []
+    assigned_rows_total = 0
+    if isinstance(plan_meta, dict):
+        for sp in (plan_meta.get("suites") or []):
+            for pk in (sp.get("passes") or []):
+                ranges = pk.get("ranges") or []
+                r_pair = ranges[shard_idx] if shard_idx < len(ranges) and isinstance(ranges[shard_idx], list) and len(ranges[shard_idx]) == 2 else None
+                r_cnt = (int(r_pair[1]) - int(r_pair[0])) if r_pair else None
+                if r_cnt is not None:
+                    assigned_rows_total += r_cnt
+                assigned_passes.append({
+                    "name": pk.get("name"),
+                    "total_rows": pk.get("total_rows"),
+                    "seq_len": pk.get("seq_len"),
+                    "range": r_pair,
+                    "rows": r_cnt,
+                })
+
+    # Node status
+    if eval_proc:
+        if role == "worker" and plan_state == "waiting":
+            status = "running"
+            substage = "waiting_plan"
+        elif role == "lead" and waiting_remote:
+            status = "running"
+            substage = "waiting_remote"
+        elif role == "lead" and shard_saved and not ms_done:
+            status = "running"
+            substage = "merging"
+        else:
+            status = "running"
+            substage = "loading"
+    elif (e_rc == 0) or (role == "lead" and ms_done) or (role == "worker" and shard_saved and e_rc is None):
+        status = "done"
+        substage = "done"
+    elif e_rc is not None and e_rc != 0:
+        status = "failed"
+        substage = "failed"
+    elif e_log.get("exists") and e_log.get("start_eval_ts") and not e_log.get("end_eval_ts") and not bkp_proc:
+        status = "stopped"
+        substage = "stopped"
+    else:
+        status = "pending"
+        substage = "pending"
+
+    start_ts = e_log.get("start_eval_ts")
+    end_ts = e_log.get("end_eval_ts")
+    if start_ts and end_ts:
+        elapsed_s = max(0, int(end_ts - start_ts))
+    elif start_ts and eval_proc:
+        elapsed_s = max(0, int(now_f - start_ts))
+    elif eval_proc:
+        elapsed_s = int(eval_proc.get("elapsed_s") or 0)
+    elif e_log.get("shard_elapsed_s") is not None:
+        elapsed_s = int(round(e_log["shard_elapsed_s"]))
+    else:
+        elapsed_s = 0
+
+    last_layer = e_log.get("last_layer")
+    n_layers = int((last_layer or {}).get("total") or layers_total or 40)
+    layers_done = None
+    layers_frac = None
+    per_layer_s = None
+    eta_s = None
+    pct = 0.0
+    progress_source = "loading"
+
+    io_info = (eval_proc or {}).get("io") or {}
+    spill_info = spill_info or {}
+    pair_bytes = int(spill_info.get("pair_bytes") or 0)
+    wchar = io_info.get("wchar")
+
+    if status == "done" or (role == "lead" and substage in ("waiting_remote", "merging")) or (role == "worker" and shard_saved):
+        layers_done = n_layers
+        layers_frac = float(n_layers)
+        pct = 100.0 if status == "done" else (98.0 if substage == "merging" else 96.0)
+        progress_source = "shard" if shard_saved else "log"
+    elif status == "running":
+        if last_layer:
+            layers_done = int(last_layer["step"])
+            layers_frac = float(layers_done)
+            per_layer_s = last_layer.get("per_layer_s")
+            eta_s = last_layer.get("eta_s")
+            progress_source = "log"
+            # Adjust ETA smoothly for time elapsed since the last printed checkpoint
+            if layers_done >= n_layers:
+                substage = "scoring"
+                pct = 94.0
+            else:
+                substage = "layers"
+                pct = round(4.0 + (layers_frac / max(1, n_layers)) * 90.0, 1)
+        elif pair_bytes > 0 and wchar is not None and wchar >= pair_bytes:
+            raw_frac = max(0.0, (float(wchar) - float(pair_bytes)) / float(pair_bytes))
+            layers_frac = min(float(n_layers), raw_frac)
+            layers_done = int(layers_frac)
+            progress_source = "spill"
+            if layers_done >= n_layers:
+                substage = "scoring"
+                pct = 94.0
+            else:
+                substage = "layers"
+                pct = round(4.0 + (layers_frac / max(1, n_layers)) * 90.0, 1)
+                if layers_frac >= 0.5 and elapsed_s > 0:
+                    eta_s = int(max(0.0, (n_layers - layers_frac) * (elapsed_s / layers_frac)))
+        elif substage == "waiting_plan":
+            pct = 1.0
+        else:
+            pct = 2.0
+
+    # Host telemetry
+    mem = (host_state.get("memory") or {}) if isinstance(host_state, dict) else {}
+    gpu = (host_state.get("gpu") or {}) if isinstance(host_state, dict) else {}
+    avail_gib = round(mem["avail_mib"] / 1024.0, 1) if mem.get("avail_mib") is not None else None
+    total_gib = round(mem["total_mib"] / 1024.0, 1) if mem.get("total_mib") is not None else None
+    swap_gib = round(mem["swap_used_mib"] / 1024.0, 1) if mem.get("swap_used_mib") is not None else None
+
+    alerts = []
+    if status == "failed":
+        alerts.append({"level": "crit", "msg": f"P4 eval {label} ({shard_spec}) failed (exit {e_rc})"})
+    elif status == "stopped":
+        alerts.append({"level": "warn", "msg": f"P4 eval {label} ({shard_spec}) log started but no running process"})
+    if status == "running":
+        if avail_gib is not None and avail_gib < 8.0:
+            alerts.append({"level": "crit", "msg": f"{label} RAM avail low during P4 ({avail_gib:.1f} GiB)"})
+        elif avail_gib is not None and avail_gib < 16.0:
+            alerts.append({"level": "warn", "msg": f"{label} RAM avail tight during P4 ({avail_gib:.1f} GiB)"})
+        if swap_gib is not None and swap_gib > 16.0:
+            alerts.append({"level": "warn", "msg": f"{label} swap elevated during P4 ({swap_gib:.1f} GiB)"})
+        if gpu.get("temp") is not None and gpu["temp"] >= 88:
+            alerts.append({"level": "warn", "msg": f"{label} GPU temp high during P4 ({gpu['temp']}°C)"})
+
+    return {
+        "role": role,
+        "node_id": node_id,
+        "label": label,
+        "session": session_name,
+        "has_tmux": has_tmux,
+        "shard_idx": shard_idx,
+        "num_shards": num_shards,
+        "shard_spec": shard_spec,
+        "status": status,
+        "substage": substage,
+        "exit_code": e_rc,
+        "elapsed_s": elapsed_s,
+        "start_ts": start_ts,
+        "end_ts": end_ts,
+        "plan_state": plan_state,
+        "plan_published": bool(e_log.get("plan_published")),
+        "waiting_remote": waiting_remote,
+        "shard_saved": shard_saved,
+        "shard_bytes": int(shard_info["bytes"]) if isinstance(shard_info, dict) and shard_info.get("bytes") is not None else None,
+        "shard_mtime": int(shard_info["mtime"]) if isinstance(shard_info, dict) and shard_info.get("mtime") is not None else None,
+        "layers_done": layers_done,
+        "layers_total": n_layers,
+        "layers_frac": round(layers_frac, 2) if layers_frac is not None else None,
+        "last_layer": last_layer,
+        "layer_history": e_log.get("layer_history") or [],
+        "per_layer_s": per_layer_s,
+        "eta_s": eta_s,
+        "pct": pct,
+        "progress_source": progress_source,
+        "assigned_passes": assigned_passes,
+        "assigned_rows_total": assigned_rows_total,
+        "passes": e_log.get("passes") or [],
+        "ref_cache_events": e_log.get("ref_cache_events") or [],
+        "proc": eval_proc,
+        "io": io_info or None,
+        "host": {
+            "avail_gib": avail_gib,
+            "total_gib": total_gib,
+            "swap_gib": swap_gib,
+            "gpu_util": gpu.get("util"),
+            "gpu_temp": gpu.get("temp"),
+            "gpu_power": gpu.get("power"),
+            "cpu_pct": host_state.get("cpu_pct") if isinstance(host_state, dict) else None,
+            "load1": (host_state.get("load") or [None])[0] if isinstance(host_state, dict) else None,
+        },
+        "log_name": e_log.get("name"),
+        "log_tail": e_log.get("tail") or [],
+        "log_mtime": e_log.get("mtime"),
+        "log_size": e_log.get("size") or 0,
+        "alerts": alerts,
+    }
+
+
+def _enrich_fitq_p4(p4_raw: Dict[str, Any], procs_sp1: Dict[str, Any], procs_sp2: Dict[str, Any],
+                    sp1: Dict[str, Any], sp2: Dict[str, Any],
+                    layers_total: int, p3_done: bool, now_f: float) -> Dict[str, Any]:
+    p4_raw = p4_raw if isinstance(p4_raw, dict) else {}
+    ps1_list = (procs_sp1.get("procs") or []) if isinstance(procs_sp1, dict) else []
+    ps2_list = (procs_sp2.get("procs") or []) if isinstance(procs_sp2, dict) else []
+    tmux1 = (procs_sp1.get("tmux") or []) if isinstance(procs_sp1, dict) else []
+    tmux2 = (procs_sp2.get("tmux") or []) if isinstance(procs_sp2, dict) else []
+    has_p4_tmux = any((t.get("name") or "").startswith("fitq_phase4") for t in (tmux1 + tmux2))
+
+    verify_proc = next((p for p in ps1_list if p.get("module") == "fitq verify"), None)
+    eval_proc_msi = next((p for p in ps1_list if p.get("module") == "fitq eval"), None)
+    eval_proc_asus = next((p for p in ps2_list if p.get("module") == "fitq eval"), None)
+    bkp_proc = next((p for p in ps1_list if p.get("module") == "rsync_backup"), None)
+
+    v_log = p4_raw.get("verify_log") or {}
+    v_exit = p4_raw.get("verify_exit")
+    e_log_msi = p4_raw.get("eval_log") or {}
+    e_log_asus = p4_raw.get("eval_asus_log") or {}
+    e_exit_msi = p4_raw.get("eval_exit")
+    e_exit_asus = p4_raw.get("eval_asus_exit")
+    b_raw = e_log_msi.get("backup") or {}
+    b_exit = p4_raw.get("backup_exit")
+    eval_shards = p4_raw.get("eval_shards") or {}
+    plan_meta = eval_shards.get("plan_meta")
+    shard_files = {int(s["idx"]): s for s in (eval_shards.get("shards") or []) if isinstance(s, dict) and s.get("idx") is not None}
+    spill = p4_raw.get("spill") or {}
+    ref_cache = p4_raw.get("ref_cache") or {}
+    ms = p4_raw.get("multisuite")
+    ms_done = bool(ms and ms.get("suites"))
+    eval_reports = p4_raw.get("eval_reports") or []
+
+    multi_host = bool(
+        (isinstance(plan_meta, dict) and plan_meta.get("multi_host"))
+        or e_log_asus.get("exists")
+        or eval_proc_asus is not None
+        or (eval_proc_msi and eval_proc_msi.get("num_shards") and eval_proc_msi["num_shards"] >= 2)
+        or (e_log_msi.get("shard_spec") and "/" in str(e_log_msi.get("shard_spec")))
+    )
+    num_shards = int((plan_meta or {}).get("num_shards") or (2 if multi_host else 1))
+
+    # 1. Verify status
+    v_rc = v_exit if v_exit is not None else None
+    if verify_proc:
+        v_status = "running"
+    elif v_rc == 0 or (v_rc is None and v_log.get("status") == "pass"):
+        v_status = "done"
+    elif (v_rc is not None and v_rc != 0) or v_log.get("status") == "fail":
+        v_status = "failed"
+    elif v_log.get("exists"):
+        v_status = "running"
+    else:
+        v_status = "pending"
+    v_done = v_status == "done"
+
+    trellis_map = v_log.get("trellis_codes") or {}
+    trellis_sorted = []
+    if isinstance(trellis_map, dict) and trellis_map:
+        def _code_bits(name: str) -> float:
+            m = re.match(r"^fq(\d+)(?:p(\d+))?$", name)
+            if m:
+                return float(f"{m.group(1)}.{m.group(2) or '0'}")
+            return 99.0
+        tot_t = max(1, sum(int(v) for v in trellis_map.values()))
+        for k, v in sorted(trellis_map.items(), key=lambda kv: _code_bits(kv[0])):
+            trellis_sorted.append({
+                "code": k,
+                "count": int(v),
+                "pct": round(int(v) * 100.0 / tot_t, 1),
+            })
+
+    # 2. Per-node eval enrichment
+    node_lead = _enrich_fitq_p4_node(
+        "lead", "sp1", "MSI Spark", "fitq_phase4_msi",
+        0, num_shards, e_log_msi, e_exit_msi, procs_sp1, sp1,
+        plan_meta, shard_files.get(0), spill if not multi_host else {},
+        ms_done, layers_total, now_f
+    )
+    node_worker = _enrich_fitq_p4_node(
+        "worker", "sp2", "ASUS Spark", "fitq_phase4_asus",
+        1, 2, e_log_asus, e_exit_asus, procs_sp2, sp2,
+        plan_meta, shard_files.get(1), {},
+        ms_done, layers_total, now_f
+    ) if multi_host else None
+
+    # Combined eval metrics
+    active_nodes = [n for n in (node_lead, node_worker) if n is not None]
+    e_done = node_lead["status"] == "done" and (not multi_host or (node_worker and node_worker["status"] == "done"))
+    if ms_done and node_lead["exit_code"] in (None, 0):
+        e_done = True
+    e_failed = any(n["status"] == "failed" for n in active_nodes)
+    e_running = any(n["status"] == "running" for n in active_nodes)
+    e_stopped = (not e_running and not e_done and not e_failed and any(n["status"] == "stopped" for n in active_nodes))
+    e_status = "done" if e_done else ("failed" if e_failed else ("running" if e_running else ("stopped" if e_stopped else "pending")))
+
+    eval_pct = 100.0 if e_done else round(sum(n["pct"] for n in active_nodes) / max(1, len(active_nodes)), 1)
+    etas = [n["eta_s"] for n in active_nodes if n["eta_s"] is not None]
+    eval_eta_s = max(etas) if etas else None
+    eval_elapsed_s = max((n["elapsed_s"] for n in active_nodes), default=0)
+    if ms_done and isinstance(ms, dict) and ms.get("elapsed_s"):
+        eval_elapsed_s = max(eval_elapsed_s, int(ms["elapsed_s"]))
+
+    if e_done:
+        eval_substage = "done"
+    elif e_failed:
+        eval_substage = "failed"
+    elif any(n["substage"] == "merging" for n in active_nodes):
+        eval_substage = "merging"
+    elif any(n["substage"] == "waiting_remote" for n in active_nodes):
+        eval_substage = "waiting_remote"
+    elif any(n["substage"] == "scoring" for n in active_nodes):
+        eval_substage = "scoring"
+    elif any(n["substage"] == "layers" for n in active_nodes):
+        eval_substage = "layers"
+    elif e_running:
+        eval_substage = "loading"
+    elif e_stopped:
+        eval_substage = "stopped"
+    else:
+        eval_substage = "pending"
+
+    # 3. Backup status (treat rsync exit 23 with 100% transfer & only chgrp/chown attr errors as done)
+    b_rc = b_exit if b_exit is not None else b_raw.get("rc")
+    b_attr_only = (
+        b_rc == 23
+        and bool(b_raw.get("transfer_complete"))
+        and int(b_raw.get("attr_only_errors") or 0) > 0
+        and int(b_raw.get("other_errors") or 0) == 0
+    )
+    if bkp_proc or (b_raw.get("started") and b_rc is None and node_lead["has_tmux"]):
+        b_status = "running"
+    elif b_rc == 0 or b_attr_only:
+        b_status = "done"
+    elif b_rc is not None and b_rc != 0:
+        b_status = "failed"
+    elif b_raw.get("started"):
+        b_status = "stopped"
+    else:
+        b_status = "pending"
+    b_done = b_status == "done"
+
+    b_pct = 100.0 if b_done else (float(b_raw["pct"]) if b_raw.get("pct") is not None else 0.0)
+    b_stage = (
+        "done (chgrp skipped)" if b_attr_only
+        else ("done" if b_done else (b_status if b_status in ("failed", "stopped") else (b_raw.get("stage") or "pending")))
+    )
+
+    # Overall Phase 4 status & weighted progress (Verify 10%, Eval 70%, Backup 20%)
+    p4_started = bool(
+        verify_proc or eval_proc_msi or eval_proc_asus or bkp_proc or has_p4_tmux
+        or v_log.get("exists") or e_log_msi.get("exists") or e_log_asus.get("exists")
+        or v_exit is not None or e_exit_msi is not None or e_exit_asus is not None or b_exit is not None
+        or (p3_done and p4_raw.get("shards", 0) > 0)
+    )
+    p4_active = bool(verify_proc or eval_proc_msi or eval_proc_asus or bkp_proc)
+    p4_done = bool(v_done and e_done and b_done)
+    p4_failed = bool(v_status == "failed" or e_failed or b_status == "failed")
+
+    v_w = 100.0 if v_done else (50.0 if v_status == "running" else 0.0)
+    p4_pct = 100.0 if p4_done else round(v_w * 0.10 + eval_pct * 0.70 + b_pct * 0.20, 1)
+
+    if p4_done:
+        overall_stage = "done"
+    elif p4_failed:
+        overall_stage = "failed"
+    elif b_status == "running":
+        overall_stage = "backup"
+    elif e_status == "running":
+        overall_stage = "eval"
+    elif v_status == "running":
+        overall_stage = "verify"
+    elif e_done and b_status == "pending":
+        overall_stage = "backup_pending"
+    elif v_done and e_status == "pending":
+        overall_stage = "eval_pending"
+    elif p4_started:
+        overall_stage = "verify_pending"
+    else:
+        overall_stage = "idle"
+
+    # Alerts (deduplicated across both nodes)
+    alerts = []
+    if v_status == "failed":
+        alerts.append({"level": "crit", "msg": f"P4 verify failed (exit {v_rc})"})
+    if b_status == "failed":
+        alerts.append({"level": "crit", "msg": f"P4 NAS backup failed (exit {b_rc})"})
+    if b_status == "stopped":
+        alerts.append({"level": "warn", "msg": "P4 backup started but no running rsync process"})
+    for n in active_nodes:
+        alerts.extend(n["alerts"])
+
+    return {
+        "exists": bool(p4_raw.get("exists")),
+        "started": p4_started,
+        "active": p4_active,
+        "done": p4_done,
+        "failed": p4_failed,
+        "overall_stage": overall_stage,
+        "pct": p4_pct,
+        "has_tmux": has_p4_tmux,
+        "multi_host": multi_host,
+        "num_shards": num_shards,
+        "shards": int(p4_raw.get("shards") or 0),
+        "bytes": int(p4_raw.get("bytes") or 0),
+        "manifest": bool(p4_raw.get("manifest_exists")),
+        "manifest_exists": bool(p4_raw.get("manifest_exists")),
+        "manifest_name": p4_raw.get("manifest_name"),
+        "manifest_bytes": int(p4_raw.get("manifest_bytes") or 0),
+        "manifest_sha256": p4_raw.get("manifest_sha256"),
+        "readme": p4_raw.get("readme") or {},
+        "script_exists": bool(p4_raw.get("script_exists")),
+        "verify": {
+            "status": v_status,
+            "done": v_done,
+            "exit_code": v_rc,
+            "proc": verify_proc,
+            "receipt": v_log,
+            "trellis": trellis_sorted,
+        },
+        "eval": {
+            "status": e_status,
+            "done": e_done,
+            "substage": eval_substage,
+            "multi_host": multi_host,
+            "num_shards": num_shards,
+            "exit_code": e_exit_msi if e_exit_msi is not None else e_log_msi.get("eval_rc"),
+            "fitq_version": e_log_msi.get("fitq_version") or e_log_asus.get("fitq_version"),
+            "host": e_log_msi.get("host"),
+            "start_ts": e_log_msi.get("start_eval_ts") or e_log_asus.get("start_eval_ts"),
+            "end_ts": e_log_msi.get("end_eval_ts"),
+            "elapsed_s": eval_elapsed_s,
+            "abort_msg": e_log_msi.get("abort_msg"),
+            "passes": e_log_msi.get("passes") or [],
+            "ref_cache_events": e_log_msi.get("ref_cache_events") or [],
+            "ref_cache": ref_cache,
+            "plan_meta": plan_meta,
+            "shard_files": list(shard_files.values()),
+            "spill_dirs": eval_shards.get("spill_dirs") or [],
+            "proc": eval_proc_msi,
+            "io": node_lead["io"],
+            "spill": {
+                "dir": spill.get("dir"),
+                "files": spill.get("files") or [],
+                "pair_bytes": int(spill.get("pair_bytes") or 0),
+                "writing_target": None,
+            },
+            "layers_total": node_lead["layers_total"],
+            "est_layers_done": node_lead["layers_done"],
+            "est_layers_frac": node_lead["layers_frac"],
+            "pct": eval_pct,
+            "eta_s": eval_eta_s,
+            "nodes": {
+                "lead": node_lead,
+                "worker": node_worker,
+            },
+            "multisuite": ms,
+            "log_tail": e_log_msi.get("tail") or [],
+            "log_mtime": e_log_msi.get("mtime"),
+            "log_size": e_log_msi.get("size") or 0,
+        },
+        "backup": {
+            "status": b_status,
+            "done": b_done,
+            "stage": b_stage,
+            "attr_warning": bool(b_attr_only),
+            "attr_only_errors": int(b_raw.get("attr_only_errors") or 0),
+            "other_errors": int(b_raw.get("other_errors") or 0),
+            "exit_code": b_rc,
+            "started": bool(b_raw.get("started")),
+            "start_ts": b_raw.get("start_ts"),
+            "end_ts": b_raw.get("end_ts"),
+            "bytes_done": b_raw.get("bytes_done"),
+            "bytes_total": int(p4_raw.get("bytes") or 0) or None,
+            "pct": round(b_pct, 1),
+            "rate": b_raw.get("rate"),
+            "eta": b_raw.get("eta"),
+            "xfr": b_raw.get("xfr"),
+            "last_line": b_raw.get("last_line"),
+            "proc": bkp_proc,
+        },
+        "eval_reports": eval_reports,
+        "host": node_lead["host"],
+        "alerts": alerts,
+    }
+
+
+def build_fitq_summary() -> Dict[str, Any]:
+    now_f = time.time()
+    with STATE_LOCK:
+        fw = dict(FITQ_WORK_RAW) if FITQ_WORK_RAW else {}
+        procs = {k: dict(v) for k, v in FITQ_PROC_BY_NODE.items()}
+        sp1 = dict(LIVE_STATE.get("sp1") or {})
+        sp2 = dict(LIVE_STATE.get("sp2") or {})
+        last_ts = int(FITQ_LAST_UPDATE_TS)
+        hist = list(FITQ_HISTORY)
+
+    p2_raw = fw.get("phase2") or {}
+    run_gen = _enrich_fitq_p2_run(
+        "general", "sp1", "General (MSI)", "fitq_sens_gen",
+        p2_raw.get("general") or {}, procs.get("sp1") or {}, sp1, now_f
+    )
+    run_pers = _enrich_fitq_p2_run(
+        "personal", "sp2", "Personal (Asus)", "fitq_sens_pers",
+        p2_raw.get("personal") or {}, procs.get("sp2") or {}, sp2, now_f
+    )
+
+    p1 = fw.get("phase1") or {}
+    p1_done = bool((p1.get("general") or {}).get("exists") and (p1.get("personal") or {}).get("exists"))
+    p2_done = run_gen["status"] == "done" and run_pers["status"] == "done"
+    merge = fw.get("merge") or {}
+    merge_done = bool(merge.get("width_map_exists") and merge.get("hout_merged_exists"))
+    p3 = fw.get("phase3") or {}
+    p3_state = p3.get("state") or {}
+    p3_clock = p3.get("clock") or {}
+    p3_msi_log = p3.get("msi_log") or {}
+    p3_asus_log = p3.get("asus_log") or {}
+    p3_assembled = p3.get("layers_assembled") or []
+    p3_parts = p3.get("layer_parts") or {}
+    p3_workers = p3.get("workers") or []
+    p3_cap_dirs = p3.get("capture_dirs") or []
+    p3_active = any(
+        p.get("module") == "fitq.convert.driver"
+        for nid in ("sp1", "sp2")
+        for p in ((procs.get(nid) or {}).get("procs") or [])
+    )
+    p3_started = bool(p3_active or p3_state or p3_msi_log.get("exists") or p3_asus_log.get("exists"))
+    p3_phase = str(p3_state.get("phase") or "").lower()
+    layers_total = int(p3_clock.get("layers_total") or 40)
+    assembled_set = {int(x["layer"]) for x in p3_assembled if isinstance(x, dict) and x.get("layer") is not None}
+    for lk, lv in (p3_state.get("layers") or {}).items():
+        if str(lv).lower() == "assembled" and str(lk).isdigit():
+            assembled_set.add(int(lk))
+    layers_done = len(assembled_set)
+    p3_done = p3_phase == "done" or bool(p3_clock.get("complete"))
+
+    # Match claims and cumulative clock phases per host
+    msi_claims = []
+    asus_claims = []
+    for lk, part in sorted(p3_parts.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 999):
+        li_num = int(lk) if str(lk).isdigit() else -1
+        layer_is_assembled = li_num in assembled_set
+        for cl in (part.get("expert_claims") or []):
+            rec = {
+                "layer": li_num,
+                "tag": cl.get("tag"),
+                "ts": cl.get("ts"),
+                "host": cl.get("host"),
+                "pid": cl.get("pid"),
+                "done": bool(cl.get("done") or layer_is_assembled),
+            }
+            if cl.get("host") == FITQ_LEAD_HOST:
+                msi_claims.append(rec)
+            elif cl.get("host") == FITQ_WORKER_HOST:
+                asus_claims.append(rec)
+
+    host_phases_map = p3_clock.get("host_phases") or {}
+    host_jobs_map = p3_clock.get("host_jobs") or {}
+    asus_hb = next((w for w in p3_workers if w.get("host") == FITQ_WORKER_HOST), None)
+
+    p3_msi_node = _enrich_fitq_p3_node(
+        "lead", "sp1", "MSI Spark · Lead", "fitq_conv_msi", FITQ_LEAD_HOST,
+        p3_msi_log, p3.get("msi_exit"), procs.get("sp1") or {}, sp1,
+        msi_claims, host_phases_map.get(FITQ_LEAD_HOST), None, now_f,
+        host_jobs_count=host_jobs_map.get(FITQ_LEAD_HOST, 0),
+    )
+    p3_asus_node = _enrich_fitq_p3_node(
+        "worker", "sp2", "ASUS Spark · Worker", "fitq_conv_asus", FITQ_WORKER_HOST,
+        p3_asus_log, p3.get("asus_exit"), procs.get("sp2") or {}, sp2,
+        asus_claims, host_phases_map.get(FITQ_WORKER_HOST), asus_hb, now_f,
+        host_jobs_count=host_jobs_map.get(FITQ_WORKER_HOST, 0),
+    )
+    live_pids_by_host = {
+        FITQ_LEAD_HOST: p3_msi_node.get("pid"),
+        FITQ_WORKER_HOST: p3_asus_node.get("pid"),
+    }
+
+    # 40-layer Phase 3 state map: 0=pending, 1=capturing, 2=dense, 3=experts, 4=assembled
+    layer_states = [0] * layers_total
+    layer_details = []
+    cap_layer_nums = set()
+    for cd in p3_cap_dirs:
+        if len(cd) >= 4 and cd[0] == "L" and cd[1:4].isdigit():
+            cap_layer_nums.add(int(cd[1:4]))
+
+    merged_caps = {}
+    for src_log in (p3_msi_log, p3_asus_log):
+        for lk, cv in (src_log.get("captures") or {}).items():
+            ent = merged_caps.setdefault(lk, {"slices": [], "total_slices": cv.get("total_slices") or 2})
+            ent["total_slices"] = max(ent["total_slices"], cv.get("total_slices") or 2)
+            for sl in (cv.get("slices") or []):
+                if not any(x.get("idx") == sl.get("idx") for x in ent["slices"]):
+                    ent["slices"].append(sl)
+
+    cap_done_map = {}
+    for lk, cv in (p3_msi_log.get("layer_captured") or {}).items():
+        cap_done_map[lk] = dict(cv)
+
+    rounded_map = {}
+    for src_log in (p3_msi_log, p3_asus_log):
+        for lk, rv in (src_log.get("layers_rounded") or {}).items():
+            rounded_map[lk] = dict(rv)
+
+    open_max_map = {}
+    for src_log in (p3_msi_log, p3_asus_log):
+        for lk, n_val in (src_log.get("open_chunks_max") or {}).items():
+            if int(n_val) > open_max_map.get(lk, 0):
+                open_max_map[lk] = int(n_val)
+
+    dense_last = None
+    for src_log in (p3_msi_log, p3_asus_log):
+        dl = src_log.get("dense_last")
+        if isinstance(dl, dict):
+            if dense_last is None or (int(dl.get("layer", -1)), str(dl.get("tag", ""))) > (int(dense_last.get("layer", -1)), str(dense_last.get("tag", ""))):
+                dense_last = dl
+
+    asm_by_layer = {int(x["layer"]): x for x in p3_assembled if isinstance(x, dict) and x.get("layer") is not None}
+    cov_map = p3_state.get("coverage") or {}
+    state_layers = p3_state.get("layers") or {}
+
+    active_layer = None
+    active_stage = "idle"
+    active_layers = []
+    sum_open_frac = 0.0
+    for i in range(layers_total):
+        sk = str(i)
+        pt_raw = p3_parts.get(sk)
+        pt = dict(pt_raw) if pt_raw else None
+        if pt is not None:
+            cl_all = pt.get("expert_claims") or []
+            cl_done = 0
+            cl_active = 0
+            cl_stale = 0
+            lead_done = lead_act = work_done = work_act = 0
+            for cl in cl_all:
+                h = cl.get("host")
+                is_done_cl = bool(cl.get("done"))
+                is_live_cl = (not is_done_cl) and (live_pids_by_host.get(h) is not None) and (cl.get("pid") == live_pids_by_host.get(h))
+                cl["status"] = "done" if is_done_cl else ("active" if is_live_cl else "stale")
+                if is_done_cl:
+                    cl_done += 1
+                    if h == FITQ_LEAD_HOST:
+                        lead_done += 1
+                    elif h == FITQ_WORKER_HOST:
+                        work_done += 1
+                elif is_live_cl:
+                    cl_active += 1
+                    if h == FITQ_LEAD_HOST:
+                        lead_act += 1
+                    elif h == FITQ_WORKER_HOST:
+                        work_act += 1
+                else:
+                    cl_stale += 1
+            pt["claims_done"] = cl_done
+            pt["claims_active"] = cl_active
+            pt["claims_stale"] = cl_stale
+            pt["lead_done"] = lead_done
+            pt["lead_active"] = lead_act
+            pt["work_done"] = work_done
+            pt["work_active"] = work_act
+            if sk in rounded_map:
+                pt["experts_done_count"] = int(rounded_map[sk].get("experts") or 0)
+                pt["experts_round_mode"] = rounded_map[sk].get("mode") or ""
+        lv = str(state_layers.get(sk) or "").lower()
+        code = 0
+        if i in assembled_set:
+            code = 4
+        elif pt and (pt.get("expert_claims") or pt.get("expert_sub_done", 0) > 0 or sk in open_max_map or sk in rounded_map):
+            code = 3
+        elif pt and (pt.get("dense_total", 0) > 0 or pt.get("dense_done", 0) > 0):
+            code = 2
+        elif lv == "captured_pending":
+            code = 2
+        elif i in cap_layer_nums or sk in merged_caps or lv == "loop_partial":
+            code = 1
+        layer_states[i] = code
+
+        # Accurate per-layer fractional progress (0..1)
+        l_frac = 0.0
+        if code == 4:
+            l_frac = 1.0
+        elif code in (1, 2, 3):
+            cap_f = 1.0 if (sk in cap_done_map or code >= 2) else (
+                len((merged_caps.get(sk) or {}).get("slices") or []) / max(1, (merged_caps.get(sk) or {}).get("total_slices") or 2)
+            )
+            dense_f = 0.0
+            ex_f = 0.0
+            if pt:
+                if pt.get("dense_total"):
+                    dense_f = min(1.0, pt.get("dense_done", 0) / float(pt["dense_total"]))
+                ex_tot = open_max_map.get(sk) or 0
+                if sk in rounded_map and int(rounded_map[sk].get("experts") or 0) >= 384:
+                    ex_f = 1.0
+                elif ex_tot > 0 and pt.get("claims_done", 0) > 0:
+                    ex_f = min(0.99, pt["claims_done"] / float(ex_tot))
+                elif pt.get("expert_sub_done", 0) > 0 and ex_tot > 0:
+                    ex_f = min(0.95, pt["expert_sub_done"] / float(max(ex_tot * 2, pt["expert_sub_done"] + 1)))
+            l_frac = min(0.99, 0.25 * cap_f + 0.10 * dense_f + 0.65 * ex_f)
+            sum_open_frac += l_frac
+            if active_layer is None:
+                active_layer = i
+                active_stage = {1: "capturing", 2: "dense", 3: "experts"}[code]
+
+        det = {
+            "layer": i,
+            "state": code,
+            "pct": round(l_frac * 100.0, 1),
+            "is_engram": i in (1, 14),
+            "assembled": asm_by_layer.get(i),
+            "parts": pt,
+            "coverage": cov_map.get(sk),
+            "capture": merged_caps.get(sk),
+            "captured": cap_done_map.get(sk),
+            "rounded": rounded_map.get(sk),
+            "expert_chunks_total": open_max_map.get(sk),
+        }
+        layer_details.append(det)
+        if code in (1, 2, 3):
+            active_layers.append(det)
+
+    # Per-layer wall time & ETA from actual assembled L###.pt timestamps (restart-safe)
+    asm_sorted = sorted(p3_assembled, key=lambda x: x.get("mtime") or 0)
+    layer_deltas = []
+    for idx in range(1, len(asm_sorted)):
+        dt = (asm_sorted[idx].get("mtime") or 0) - (asm_sorted[idx - 1].get("mtime") or 0)
+        if 30 <= dt <= 21600:
+            layer_deltas.append(dt)
+
+    # Clock active GPU-seconds across both hosts (excludes downtime between crashed/restarted runs)
+    clk_ph = p3_clock.get("phases") or {}
+    clk_active_s = sum(float(clk_ph.get(k) or 0.0) for k in ("capture", "rounding", "packing", "writing", "other"))
+    clk_wall_equiv_s = clk_active_s / 2.0 if clk_active_s > 0 else 0.0
+
+    median_layer_s = None
+    p3_eta_s = None
+    p3_eta_basis = "estimating after L000 assembles"
+    if p3_done:
+        p3_eta_s = 0
+        p3_eta_basis = "completed"
+    elif layer_deltas:
+        s_del = sorted(layer_deltas)
+        mid = len(s_del) // 2
+        median_layer_s = s_del[mid] if len(s_del) % 2 else int((s_del[mid - 1] + s_del[mid]) / 2)
+        rem = max(0.0, layers_total - (layers_done + sum_open_frac))
+        p3_eta_s = int(rem * median_layer_s)
+        p3_eta_basis = f"median {median_layer_s / 60:.1f} min/layer ({len(layer_deltas)} inter-layer sample{'s' if len(layer_deltas) != 1 else ''})"
+    elif len(asm_sorted) == 1 and clk_wall_equiv_s > 300:
+        median_layer_s = int(clk_wall_equiv_s)
+        rem = max(0.0, layers_total - (layers_done + sum_open_frac))
+        p3_eta_s = int(rem * median_layer_s)
+        p3_eta_basis = f"est. {median_layer_s / 60:.1f} min/layer (active compute ÷ 2)"
+
+    p3_pct = 100.0 if p3_done else round(min(99.9, (layers_done + sum_open_frac) * 100.0 / max(1, layers_total)), 1)
+
+    p3_alerts = []
+    if p3_started and not p3_done:
+        p3_alerts = p3_msi_node["alerts"] + p3_asus_node["alerts"]
+
+    p4_raw = fw.get("phase4") or {}
+    p4 = _enrich_fitq_p4(p4_raw, procs.get("sp1") or {}, procs.get("sp2") or {}, sp1, sp2, layers_total, p3_done, now_f)
+    p4_done = p4["done"]
+
+    # Overall active phase
+    if p4_done:
+        active_phase = "done"
+        meta_pill = "Done"
+    elif p4["started"]:
+        active_phase = "phase4"
+        if p4["failed"]:
+            meta_pill = "P4 · Failed"
+        elif p4["backup"]["status"] == "running":
+            bp = p4["backup"]["pct"]
+            meta_pill = f"P4 · Backup {bp:.0f}%" if bp > 0 else "P4 · Backup"
+        elif p4["eval"]["status"] == "running":
+            es = p4["eval"]["substage"]
+            if p4["eval"].get("multi_host"):
+                nl = p4["eval"]["nodes"]["lead"]
+                nw = p4["eval"]["nodes"]["worker"]
+                if es == "merging":
+                    meta_pill = "P4 · Merging"
+                elif es == "waiting_remote":
+                    meta_pill = f"P4 · Wait A {nw['layers_done'] or 0}/{nw['layers_total']}" if nw else "P4 · Wait"
+                elif (nl.get("layers_done") is not None) or (nw and nw.get("layers_done") is not None):
+                    meta_pill = f"P4 · M {nl['layers_done'] or 0} · A {(nw or {}).get('layers_done') or 0}/{nl['layers_total']}"
+                else:
+                    meta_pill = "P4 · 2-Spark Eval"
+            elif es == "layers" and p4["eval"]["est_layers_done"] is not None:
+                meta_pill = f"P4 · Eval {p4['eval']['est_layers_done']}/{p4['eval']['layers_total']}"
+            elif es == "scoring":
+                meta_pill = "P4 · Scoring"
+            else:
+                meta_pill = "P4 · Eval"
+        elif p4["eval"]["done"] and p4["backup"]["status"] == "pending":
+            meta_pill = "P4 · Eval Done"
+        elif p4["verify"]["done"] and p4["eval"]["status"] == "pending":
+            meta_pill = "P4 · Verify ✓"
+        else:
+            meta_pill = "P4 · Verify"
+    elif p3_started:
+        active_phase = "phase3"
+        meta_pill = f"P3 · {layers_done}/{layers_total}"
+    elif merge_done:
+        active_phase = "merge_done"
+        meta_pill = "P2 Done"
+    elif p2_done:
+        active_phase = "merge"
+        meta_pill = "Merge"
+    elif run_gen["status"] in ("running", "failed", "missing") or run_pers["status"] in ("running", "failed", "missing"):
+        active_phase = "phase2"
+        avg_pct = (run_gen["pct"] + run_pers["pct"]) / 2.0
+        meta_pill = f"P2 · {avg_pct:.0f}%"
+    elif p1_done:
+        active_phase = "phase1_done"
+        meta_pill = "P1 Done"
+    else:
+        active_phase = "idle"
+        meta_pill = "Idle"
+
+    all_alerts = p4["alerts"] if p4["started"] else (p3_alerts if p3_started else (run_gen["alerts"] + run_pers["alerts"]))
+    if any(a["level"] == "crit" for a in all_alerts):
+        overall_health = "crit"
+    elif any(a["level"] == "warn" for a in all_alerts):
+        overall_health = "warn"
+    elif run_gen["status"] == "running" or run_pers["status"] == "running" or p3_active or p4["active"] or p4_done:
+        overall_health = "ok"
+    else:
+        overall_health = "warn"
+
+    p2_eta_s = None
+    if run_gen["eta_s"] is not None or run_pers["eta_s"] is not None:
+        etas = [x for x in (run_gen["eta_s"], run_pers["eta_s"]) if x is not None]
+        p2_eta_s = max(etas) if etas else None
+
+    return {
+        "server_ts": int(now_f),
+        "last_poll_ts": last_ts,
+        "available": bool(fw),
+        "active_phase": active_phase,
+        "overall_health": overall_health,
+        "meta_pill": meta_pill,
+        "work_dir": fw.get("work_dir") or FITQ_WORK_DIR,
+        "out_dir": fw.get("out_dir") or FITQ_OUT_DIR,
+        "workspace_disk": fw.get("disk") or {},
+        "pipeline": {
+            "p1_done": p1_done,
+            "p2_done": p2_done,
+            "p2_pct": round((run_gen["pct"] + run_pers["pct"]) / 2.0, 1),
+            "p2_eta_s": p2_eta_s,
+            "merge_done": merge_done,
+            "p3_active": p3_active,
+            "p3_started": p3_started,
+            "p3_done": p3_done,
+            "p3_pct": p3_pct,
+            "p3_layers_done": layers_done,
+            "p3_layers_total": layers_total,
+            "p3_eta_s": p3_eta_s,
+            "p4_started": p4["started"],
+            "p4_active": p4["active"],
+            "p4_pct": p4["pct"],
+            "p4_verify_done": p4["verify"]["done"],
+            "p4_eval_done": p4["eval"]["done"],
+            "p4_backup_done": p4["backup"]["done"],
+            "p4_done": p4_done,
+        },
+        "phase1": p1,
+        "phase2": {"general": run_gen, "personal": run_pers},
+        "merge": merge,
+        "phase3": {
+            "active": p3_active,
+            "started": p3_started,
+            "done": p3_done,
+            "state": p3_state or None,
+            "clock": p3_clock or None,
+            "elastic": p3.get("elastic"),
+            "layers_done": layers_done,
+            "layers_total": layers_total,
+            "active_layer": active_layer,
+            "active_stage": active_stage,
+            "pct": p3_pct,
+            "median_layer_s": median_layer_s,
+            "eta_s": p3_eta_s,
+            "eta_basis": p3_eta_basis,
+            "layer_states": layer_states,
+            "layer_details": layer_details,
+            "active_layers": active_layers,
+            "active_detail": layer_details[active_layer] if (active_layer is not None and active_layer < len(layer_details)) else None,
+            "width_map_summary": p3_msi_log.get("width_map_summary") or p3_asus_log.get("width_map_summary"),
+            "valid_mask_line": p3_msi_log.get("valid_mask_line") or p3_asus_log.get("valid_mask_line"),
+            "long_ctx_line": p3_msi_log.get("long_ctx_line") or p3_asus_log.get("long_ctx_line"),
+            "below_3b_line": p3_msi_log.get("below_3b_line") or p3_asus_log.get("below_3b_line"),
+            "dense_last": dense_last,
+            "mtp_assembled": bool(p3.get("mtp_assembled")),
+            "head_done": bool(p3.get("head_done")),
+            "nodes": {
+                "lead": p3_msi_node,
+                "worker": p3_asus_node,
+            },
+            "msi_log": p3_msi_log,
+            "msi_exit": p3.get("msi_exit"),
+            "asus_log": p3_asus_log,
+            "asus_exit": p3.get("asus_exit"),
+            "msi_procs": [p for p in ((procs.get("sp1") or {}).get("procs") or []) if "convert" in (p.get("module") or "")],
+            "asus_procs": [p for p in ((procs.get("sp2") or {}).get("procs") or []) if "convert" in (p.get("module") or "")],
+            "alerts": p3_alerts,
+        },
+        "phase4": p4,
+        "alerts": all_alerts,
+        "history": hist,
+    }
+
+
+def _record_fitq_history(now_f: float) -> None:
+    """Record 1-minute resolution sample in memory (up to 72h)."""
+    if not LIVE_STATE:
+        return
+    sp1 = LIVE_STATE.get("sp1") or {}
+    sp2 = LIVE_STATE.get("sp2") or {}
+    p1 = FITQ_PROC_BY_NODE.get("sp1") or {}
+    p2 = FITQ_PROC_BY_NODE.get("sp2") or {}
+
+    def _pick_proc(proc_map):
+        ps = proc_map.get("procs") or []
+        return (
+            next((p for p in ps if p.get("module") == "fitq.convert.driver"), None)
+            or next((p for p in ps if p.get("module") == "fitq eval"), None)
+            or next((p for p in ps if p.get("module") == "fitq verify"), None)
+            or next((p for p in ps if p.get("module") == "fitq.budget.fisher_sens"), None)
+            or (ps[0] if ps else None)
+        )
+
+    pr1 = _pick_proc(p1)
+    pr2 = _pick_proc(p2)
+    m1 = sp1.get("memory") or {}
+    m2 = sp2.get("memory") or {}
+    g1 = sp1.get("gpu") or {}
+    g2 = sp2.get("gpu") or {}
+    pt = {
+        "ts": int(now_f),
+        "m1_avail": round(m1["avail_mib"] / 1024.0, 2) if m1.get("avail_mib") is not None else None,
+        "m1_swap": round(m1["swap_used_mib"] / 1024.0, 2) if m1.get("swap_used_mib") is not None else None,
+        "m1_hwm": round(pr1["vm_hwm_kb"] / (1024.0 * 1024.0), 2) if pr1 and pr1.get("vm_hwm_kb") is not None else None,
+        "m1_rss": round(pr1["vm_rss_kb"] / (1024.0 * 1024.0), 2) if pr1 and pr1.get("vm_rss_kb") is not None else None,
+        "g1_temp": g1.get("temp"),
+        "g1_util": g1.get("util"),
+        "m2_avail": round(m2["avail_mib"] / 1024.0, 2) if m2.get("avail_mib") is not None else None,
+        "m2_swap": round(m2["swap_used_mib"] / 1024.0, 2) if m2.get("swap_used_mib") is not None else None,
+        "m2_hwm": round(pr2["vm_hwm_kb"] / (1024.0 * 1024.0), 2) if pr2 and pr2.get("vm_hwm_kb") is not None else None,
+        "m2_rss": round(pr2["vm_rss_kb"] / (1024.0 * 1024.0), 2) if pr2 and pr2.get("vm_rss_kb") is not None else None,
+        "g2_temp": g2.get("temp"),
+        "g2_util": g2.get("util"),
+    }
+    cur_bucket = int(now_f) // 60
+    if FITQ_HISTORY and (int(FITQ_HISTORY[-1]["ts"]) // 60) == cur_bucket:
+        FITQ_HISTORY[-1] = pt
+    else:
+        FITQ_HISTORY.append(pt)
+
+
 def run_poll_once() -> List[Dict[str, Any]]:
     global LAST_POLL_TS, LAST_POLL_DURATION_MS, POLL_IN_PROGRESS
     with STATE_LOCK:
@@ -3225,10 +6330,19 @@ def run_poll_once() -> List[Dict[str, Any]]:
         if valid_results:
             persist_poll_results(valid_results)
             with STATE_LOCK:
+                global FITQ_LAST_UPDATE_TS
                 for r in valid_results:
                     LIVE_STATE[r["id"]] = r
+                    if "_fitq_proc" in r:
+                        FITQ_PROC_BY_NODE[r["id"]] = r["_fitq_proc"]
+                    if "_fitq_work" in r:
+                        FITQ_WORK_RAW.clear()
+                        FITQ_WORK_RAW.update(r["_fitq_work"])
+                        FITQ_LAST_UPDATE_TS = time.time()
                 LAST_POLL_TS = time.time()
                 LAST_POLL_DURATION_MS = int(round((LAST_POLL_TS - t0) * 1000))
+                _record_fitq_history(LAST_POLL_TS)
+                FITQ_CACHE["ts"] = 0.0
                 rebuild_overview_cache()
                 METRICS_CACHE.clear()
         return valid_results
@@ -3326,7 +6440,31 @@ class SparkMonitorHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
+    def _check_auth(self, mutating: bool = False) -> bool:
+        # Allow local loopback /healthz checks without Tailscale user header
+        client_ip = (self.client_address[0] if self.client_address else "")
+        parsed_path = urllib.parse.urlparse(self.path).path
+        xff = (self.headers.get("X-Forwarded-For") or "").strip()
+        if not mutating and parsed_path == "/healthz" and not xff and client_ip in ("127.0.0.1", "::1"):
+            return True
+        allowed = {str(u).strip().lower() for u in CFG.get("allowed_tailscale_users", []) if str(u).strip()}
+        if not allowed:
+            return True
+        ts_user = (self.headers.get("Tailscale-User-Login") or "").strip().lower()
+        if not ts_user or ts_user not in allowed:
+            self._send_json({"error": "Forbidden: authorized Tailscale user required"}, 403)
+            return False
+        if mutating:
+            allowed_origins = {str(o).strip().lower() for o in CFG.get("allowed_origins", []) if str(o).strip()}
+            origin = (self.headers.get("Origin") or "").strip().lower()
+            if allowed_origins and origin and origin not in allowed_origins:
+                self._send_json({"error": "Forbidden: invalid Origin"}, 403)
+                return False
+        return True
+
     def do_GET(self) -> None:
+        if not self._check_auth(mutating=False):
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
@@ -3432,6 +6570,10 @@ class SparkMonitorHandler(BaseHTTPRequestHandler):
             self._send_json(build_vps_summary())
             return
 
+        if path == "/api/fitq/summary":
+            self._send_json(build_fitq_summary())
+            return
+
         if path == "/api/vps/metrics":
             try:
                 hours = round(max(0.25, min(168.0, float(qs.get("hours", ["6"])[0]))), 2)
@@ -3527,6 +6669,8 @@ class SparkMonitorHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "Not found"}, 404)
 
     def do_POST(self) -> None:
+        if not self._check_auth(mutating=True):
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
@@ -3683,6 +6827,8 @@ class SparkMonitorHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "Not found"}, 404)
 
     def do_PATCH(self) -> None:
+        if not self._check_auth(mutating=True):
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
@@ -3750,6 +6896,8 @@ class SparkMonitorHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "Not found"}, 404)
 
     def do_DELETE(self) -> None:
+        if not self._check_auth(mutating=True):
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
@@ -3776,8 +6924,67 @@ class SparkMonitorHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "Not found"}, 404)
 
 
+
+
+def _seed_fitq_history_from_db() -> None:
+    """Seed in-memory 72h FITQ_HISTORY ring from existing SQLite samples on startup (read-only)."""
+    try:
+        cutoff = int(time.time()) - 72 * 3600
+        conn = get_db()
+        try:
+            rows = conn.execute(
+                "SELECT ts, node_id, mem_avail_mib, swap_used_mib, gpu_temp, gpu_util "
+                "FROM samples WHERE ts >= ? AND node_id IN ('sp1', 'sp2') ORDER BY ts ASC",
+                (cutoff,),
+            ).fetchall()
+        finally:
+            conn.close()
+        buckets: Dict[int, Dict[str, Any]] = {}
+        for r in rows:
+            b_ts = (int(r["ts"]) // 60) * 60
+            pt = buckets.get(b_ts)
+            if pt is None:
+                pt = {
+                    "ts": b_ts,
+                    "m1_avail": None, "m1_swap": None, "m1_hwm": None, "m1_rss": None,
+                    "g1_temp": None, "g1_util": None,
+                    "m2_avail": None, "m2_swap": None, "m2_hwm": None, "m2_rss": None,
+                    "g2_temp": None, "g2_util": None,
+                }
+                buckets[b_ts] = pt
+            nid = r["node_id"]
+            if nid == "sp1":
+                if r["mem_avail_mib"] is not None:
+                    pt["m1_avail"] = round(float(r["mem_avail_mib"]) / 1024.0, 2)
+                if r["swap_used_mib"] is not None:
+                    pt["m1_swap"] = round(float(r["swap_used_mib"]) / 1024.0, 2)
+                if r["gpu_temp"] is not None:
+                    pt["g1_temp"] = float(r["gpu_temp"])
+                if r["gpu_util"] is not None:
+                    pt["g1_util"] = float(r["gpu_util"])
+            elif nid == "sp2":
+                if r["mem_avail_mib"] is not None:
+                    pt["m2_avail"] = round(float(r["mem_avail_mib"]) / 1024.0, 2)
+                if r["swap_used_mib"] is not None:
+                    pt["m2_swap"] = round(float(r["swap_used_mib"]) / 1024.0, 2)
+                if r["gpu_temp"] is not None:
+                    pt["g2_temp"] = float(r["gpu_temp"])
+                if r["gpu_util"] is not None:
+                    pt["g2_util"] = float(r["gpu_util"])
+        with STATE_LOCK:
+            FITQ_HISTORY.clear()
+            for b_ts in sorted(buckets):
+                FITQ_HISTORY.append(buckets[b_ts])
+        sys.stdout.write(f"[spark-monitor] seeded FITQ_HISTORY with {len(buckets)} 1m buckets from monitor.db\n")
+        sys.stdout.flush()
+    except Exception as exc:
+        sys.stderr.write(f"[spark-monitor] FITQ_HISTORY seed skipped: {exc}\n")
+        sys.stderr.flush()
+
+
 def main() -> None:
     init_db()
+    _seed_fitq_history_from_db()
     stop_event = threading.Event()
 
     poller_thread = threading.Thread(target=poller_loop, args=(stop_event,), daemon=True)

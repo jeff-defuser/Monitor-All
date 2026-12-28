@@ -4,7 +4,7 @@
   "poll_interval": 15,
   "retention_days": 7,
   "ssh_key": "~/.ssh/id_ed25519",
-  "brand_subtitle": "spark-01 · spark-02 · Seoul VPS · hosted on NAS",
+  "brand_subtitle": "spark-01 \u00b7 spark-02 \u00b7 Seoul VPS \u00b7 hosted on NAS",
   "nodes": [
     {
       "id": "sp1",
@@ -51,5 +51,14 @@
       "host": "192.168.1.1",
       "user": "admin"
     }
+  },
+  "allowed_tailscale_users": [],
+  "allowed_origins": [],
+  "fitq": {
+    "work_dir": "~/fitq_workspace/work/dsv41_run",
+    "out_dir": "~/fitq_workspace/out/dsv41_run",
+    "backup_match": "fitq2-",
+    "lead_hostname": "spark-01",
+    "worker_hostname": "spark-02"
   }
 }
