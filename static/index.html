@@ -7,44 +7,45 @@
 <title>Monitor All · NeXT Monitor</title>
 <style>
   :root, [data-theme="next"] {
-    --desk: #b7bcc3;
-    --desk-solid: #b7bcc3;
-    --win-bg: #dfe1e5;
-    --win-bg-2: #d3d6db;
+    --desk: #b0b6be;
+    --desk-solid: #b0b6be;
+    --win-bg: #dcdfe4;
+    --win-bg-2: #cfd3d9;
     --well: #ffffff;
-    --well-2: #f4f5f7;
-    --well-3: #e8eaee;
-    --frame: #1b1e22;
-    --titlebar: #1f2328;
+    --well-2: #f3f4f6;
+    --well-3: #e6e8ec;
+    --frame: #16191d;
+    --titlebar: #1d2126;
     --titlebar-fg: #f4f5f7;
-    --titlebar-sub: #9ca3af;
+    --titlebar-sub: #9ea6b2;
     --bevel-hi: #ffffff;
-    --bevel-lo: #7c828b;
-    --bevel-mid: #aeb3bc;
-    --line: #c6cbd2;
-    --line-soft: #e1e4e8;
-    --text: #14171a;
-    --text-2: #4b525c;
-    --text-3: #6c7480;
-    --btn-bg: #e5e7ea;
-    --btn-hover: #eef0f2;
-    --btn-active: #cfd3d9;
-    --green: #0d8a55;
-    --green-bg: #e6f6ee;
-    --blue: #1d4ed8;
-    --blue-bg: #e8f0fe;
-    --purple: #6d28d9;
-    --purple-bg: #f1ecfe;
-    --teal: #0f766e;
-    --teal-bg: #e6f7f5;
-    --amber: #b45309;
-    --amber-bg: #fef4e2;
-    --red: #c81e1e;
-    --red-bg: #fdecec;
-    --slate: #5b6778;
-    --svg-shadow: rgba(20, 23, 26, 0.16);
-    --gauge-track: #d6dae0;
-    --shadow: 2px 3px 0 rgba(20, 23, 26, 0.18);
+    --bevel-lo: #757b84;
+    --bevel-mid: #a8aeb8;
+    --line: #c2c7cf;
+    --line-soft: #dfe2e7;
+    --text: #121518;
+    --text-2: #434a54;
+    --text-3: #666e7a;
+    --btn-bg: #e3e5e9;
+    --btn-hover: #edeff2;
+    --btn-active: #c9cdd4;
+    --green: #0b804e;
+    --green-bg: #e5f5ed;
+    --blue: #1a49c9;
+    --blue-bg: #e7effe;
+    --purple: #6424cc;
+    --purple-bg: #f0ebfe;
+    --teal: #0e7068;
+    --teal-bg: #e5f6f4;
+    --amber: #ad4e06;
+    --amber-bg: #fef3df;
+    --red: #c41b1b;
+    --red-bg: #fdeaea;
+    --slate: #586475;
+    --svg-shadow: rgba(18, 21, 24, 0.16);
+    --gauge-track: #d4d8df;
+    --tick-line: rgba(20, 23, 26, 0.14);
+    --shadow: 2px 3px 0 rgba(18, 21, 24, 0.22);
     --radius: 0px;
     --sans: "Helvetica Neue", Helvetica, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
@@ -88,6 +89,7 @@
     --slate: #64748b;
     --svg-shadow: rgba(0, 0, 0, 0.42);
     --gauge-track: #29313b;
+    --tick-line: rgba(255, 255, 255, 0.12);
     --shadow: 2px 3px 0 rgba(0, 0, 0, 0.45);
     --radius: 0px;
   }
@@ -99,17 +101,20 @@
     min-height: 100vh;
     background: var(--desk);
     background-color: var(--desk-solid);
+    background-image: linear-gradient(90deg, rgba(255,255,255,0.03) 50%, transparent 50%), linear-gradient(rgba(0,0,0,0.025) 50%, transparent 50%);
+    background-size: 4px 4px;
     color: var(--text);
     font-family: var(--sans);
-    font-size: 13px;
-    line-height: 1.46;
+    font-size: 12.5px;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
   }
 
   .wrap {
-    max-width: 1260px;
+    max-width: 1280px;
     margin: 0 auto;
-    padding: 16px 18px 56px;
+    padding: 11px 15px 38px;
   }
 
   /* Modern NeXTSTEP Architectural Window */
@@ -125,24 +130,24 @@
   .next-titlebar {
     background: var(--titlebar);
     color: var(--titlebar-fg);
-    padding: 6px 10px;
+    padding: 5px 9px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
     border-bottom: 1px solid var(--frame);
     user-select: none;
   }
   .tb-left {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     min-width: 0;
   }
   .tb-box {
-    width: 12px;
-    height: 12px;
-    border: 1px solid #6b7280;
+    width: 11px;
+    height: 11px;
+    border: 1px solid #767e8a;
     background: #2b3036;
     display: inline-grid;
     place-items: center;
@@ -150,20 +155,20 @@
   }
   .tb-box::after {
     content: "";
-    width: 6px;
+    width: 5px;
     height: 1px;
-    background: #c7ccd4;
+    background: #d0d5dd;
   }
   .tb-title {
-    font-size: 12.5px;
-    font-weight: 600;
-    letter-spacing: 0.01em;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.015em;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .tb-sub {
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--titlebar-sub);
     font-family: var(--mono);
     white-space: nowrap;
@@ -171,7 +176,7 @@
     text-overflow: ellipsis;
   }
   .next-body {
-    padding: 12px 13px;
+    padding: 9px 11px;
     border-top: 1px solid var(--bevel-hi);
     border-left: 1px solid var(--bevel-hi);
     border-right: 1px solid var(--bevel-lo);
@@ -188,14 +193,14 @@
   }
 
   /* Top Workspace Header */
-  .workspace-bar { margin-bottom: 12px; }
+  .workspace-bar { margin-bottom: 8px; }
   .workspace-inner {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 9px 13px;
+    gap: 10px;
+    padding: 7px 11px;
     border-top: 1px solid var(--bevel-hi);
     border-left: 1px solid var(--bevel-hi);
     border-right: 1px solid var(--bevel-lo);
@@ -305,18 +310,18 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
     flex-wrap: wrap;
-    margin-bottom: 12px;
+    margin-bottom: 9px;
   }
   .scope-tabs {
     display: flex;
-    gap: 6px;
+    gap: 5px;
     flex-wrap: wrap;
   }
   .scope-tab {
-    padding: 7px 18px;
-    font-size: 12.5px;
+    padding: 5px 14px;
+    font-size: 12px;
     font-weight: 700;
     background: var(--win-bg-2);
     color: var(--text-2);
@@ -324,7 +329,7 @@
     box-shadow: inset 1px 1px 0 var(--bevel-hi), inset -1px -1px 0 var(--bevel-lo);
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
   }
   .scope-tab:hover { background: var(--btn-hover); color: var(--text); }
   .scope-tab.active {
@@ -336,10 +341,21 @@
   .scope-meta {
     font-family: var(--mono);
     font-size: 10px;
-    font-weight: 600;
-    opacity: 0.78;
+    font-weight: 700;
+    opacity: 0.86;
     padding: 1px 5px;
-    border: 1px solid rgba(128,128,128,0.4);
+    border: 1px solid rgba(128,128,128,0.45);
+  }
+  .scope-meta.warn {
+    color: var(--amber);
+    border-color: var(--amber);
+    background: var(--amber-bg);
+    opacity: 1;
+  }
+  .scope-tab.active .scope-meta.warn {
+    background: #4a3208;
+    color: #fde68a;
+    border-color: #f59e0b;
   }
   .scope-dot {
     width: 7px;
@@ -400,20 +416,20 @@
   .dot.warn { background: var(--amber); }
 
   /* Layout Grids */
-  .section-gap { margin-bottom: 12px; }
+  .section-gap { margin-bottom: 9px; }
   .two-col {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-    margin-bottom: 12px;
+    gap: 9px;
+    margin-bottom: 9px;
   }
   .two-col.ratio-60-40 {
-    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
   }
   .three-col {
     display: grid;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 0.95fr);
-    gap: 10px;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: 8px;
   }
   @media (max-width: 980px) {
     .three-col { grid-template-columns: 1fr; }
@@ -441,12 +457,31 @@
   .tb-badge.role-worker { background: #3b1d6e; color: #ddd6fe; border-color: #a78bfa; }
   .tb-badge.role-idle { background: #2b3036; color: #9ca3af; border-color: #6b7280; }
   .tb-badge.warn { background: #4a3208; color: #fde68a; border-color: #f59e0b; }
-  .tb-badges { display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+  .tb-badges { display: flex; align-items: center; gap: 5px; flex-shrink: 0; flex-wrap: wrap; }
+  button.tb-toggle {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    background: #2b3036;
+    color: #e5e7eb;
+    border: 1px solid #6b7280;
+    box-shadow: inset 1px 1px 0 #4b5563, inset -1px -1px 0 #0e1115;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button.tb-toggle:hover:not(:disabled) { background: #3b424c; color: #ffffff; }
+  button.tb-toggle.open, button.tb-toggle.open:hover:not(:disabled) {
+    background: #e5e7eb;
+    color: #14171a;
+    border-color: #ffffff;
+    box-shadow: inset 1px 1px 0 #757b84, inset -1px -1px 0 #ffffff;
+  }
 
   /* Topology SVG containers */
   .diagram-wrap {
     overflow-x: auto;
-    padding: 8px 10px;
+    padding: 5px 8px;
   }
   .diagram-svg {
     display: block;
@@ -473,6 +508,59 @@
   @media (prefers-reduced-motion: reduce) {
     .flow-anim, .flow-anim-rev { animation: none; }
   }
+
+  /* Unified Cluster + CX7 Compact Conduit & VPS Proxy Helpers */
+  .cluster-link-strip {
+    display: grid;
+    grid-template-columns: minmax(170px, 0.9fr) minmax(260px, 1.4fr) minmax(170px, 0.9fr);
+    align-items: center;
+    gap: 8px;
+    padding: 6px 9px;
+    margin-top: 7px;
+  }
+  @media (max-width: 820px) { .cluster-link-strip { grid-template-columns: 1fr; } }
+  .cl-endpoint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    background: var(--well-2);
+    border: 1px solid var(--line);
+    min-width: 0;
+  }
+  .cl-ep-main { min-width: 0; }
+  .cl-ep-name { font-weight: 700; font-size: 11.5px; display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .cl-ep-sub { font-family: var(--mono); font-size: 9.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cl-conduit { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .cl-conduit-svg { width: 100%; height: 48px; display: block; }
+  .cx7-drawer { display: none; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .cx7-drawer.open { display: block; }
+  .engine-pills { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .engine-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 6px; font-family: var(--mono); font-size: 9.5px; font-weight: 700;
+    color: var(--text-3); background: var(--well-2); border: 1px solid var(--line);
+  }
+  .engine-pill.active { color: var(--blue); background: var(--blue-bg); border-color: var(--blue); }
+  .engine-pill.media-active { color: var(--purple); background: var(--purple-bg); border-color: var(--purple); }
+  .vps-vitals-compact { display: flex; flex-direction: column; gap: 8px; }
+  .vps-mini-gauges { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+  @media (max-width: 520px) { .vps-mini-gauges { grid-template-columns: 1fr; } }
+  .vps-mini-gauges .gauge-card { padding: 5px 6px 6px; }
+  .vps-mini-gauges .gauge-svg { width: 108px; height: 56px; }
+  .vps-sec-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 6px 10px; font-family: var(--mono); font-size: 10.5px;
+  }
+  .vps-sec-bar-left { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+  .vps-sec-drawer { display: none; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .vps-sec-drawer.open { display: block; }
+  .charts-grid.vps-extra-charts { display: none; margin-top: 8px; }
+  .charts-grid.vps-extra-charts.open { display: grid; }
+  .billing-meters { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; }
+  .billing-meter-row { padding-bottom: 7px; border-bottom: 1px solid var(--line-soft); }
+  .billing-meter-row:last-child { padding-bottom: 0; border-bottom: none; }
 
   /* CX7 Interconnect Transfer Card */
   .cx7-grid {
@@ -858,32 +946,34 @@
   .metrics-row {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
-    margin-bottom: 10px;
+    gap: 7px;
+    margin-bottom: 8px;
   }
   .metrics-row.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   @media (max-width: 560px) {
     .metrics-row, .metrics-row.three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   .metric-box {
-    padding: 7px 9px;
+    padding: 6px 8px;
     position: relative;
   }
+  .metric-box.warn-box { background: var(--amber-bg); border-color: var(--amber); }
+  .metric-box.hot-box { background: var(--red-bg); border-color: var(--red); }
   .metric-label {
-    font-size: 9.5px;
+    font-size: 9px;
     font-weight: 700;
     color: var(--text-3);
     text-transform: uppercase;
-    letter-spacing: 0.05em;
-    margin-bottom: 2px;
+    letter-spacing: 0.055em;
+    margin-bottom: 1px;
   }
   .metric-val {
     font-family: var(--mono);
-    font-size: 16.5px;
+    font-size: 16px;
     font-weight: 700;
     color: var(--text);
     letter-spacing: -0.02em;
-    line-height: 1.2;
+    line-height: 1.18;
   }
   .metric-val.blue { color: var(--blue); }
   .metric-val.green { color: var(--green); }
@@ -891,17 +981,29 @@
   .metric-val.amber { color: var(--amber); }
   .metric-val.hot { color: var(--red); }
   .metric-sub {
-    font-size: 10px;
+    font-size: 9.5px;
     font-family: var(--mono);
     color: var(--text-3);
     margin-top: 2px;
-    line-height: 1.3;
+    line-height: 1.25;
   }
+  .metric-sub.warn { color: var(--amber); font-weight: 700; }
+  .metric-sub.hot { color: var(--red); font-weight: 700; }
   .metric-bar {
-    height: 4px;
+    height: 5px;
     background: var(--gauge-track);
-    margin-top: 5px;
+    border-top: 1px solid var(--bevel-lo);
+    border-left: 1px solid var(--bevel-lo);
+    margin-top: 4px;
+    position: relative;
     overflow: hidden;
+  }
+  .metric-bar::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: repeating-linear-gradient(90deg, transparent, transparent 19%, var(--tick-line) 19%, var(--tick-line) 20%);
+    pointer-events: none;
   }
   .metric-bar > i {
     display: block;
@@ -910,20 +1012,21 @@
   }
 
   /* Precision Meter Bars */
-  .bar-block { margin-bottom: 10px; }
+  .bar-block { margin-bottom: 8px; }
   .bar-block:last-child { margin-bottom: 0; }
   .bar-header {
     display: flex;
     justify-content: space-between;
-    font-size: 11px;
+    align-items: center;
+    font-size: 10.5px;
     font-weight: 600;
     color: var(--text-2);
-    margin-bottom: 4px;
+    margin-bottom: 3px;
     gap: 8px;
   }
   .bar-header span.mono { font-family: var(--mono); color: var(--text); }
   .bar-track {
-    height: 10px;
+    height: 11px;
     background: var(--well);
     border-top: 1px solid var(--bevel-lo);
     border-left: 1px solid var(--bevel-lo);
@@ -931,6 +1034,14 @@
     border-bottom: 1px solid var(--bevel-hi);
     position: relative;
     overflow: hidden;
+  }
+  .bar-track::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: repeating-linear-gradient(90deg, transparent, transparent 9.5%, var(--tick-line) 9.5%, var(--tick-line) 10%);
+    pointer-events: none;
+    z-index: 2;
   }
   .bar-fill {
     height: 100%;
@@ -949,20 +1060,23 @@
   .bar-foot {
     display: flex;
     justify-content: space-between;
-    gap: 8px;
-    margin-top: 4px;
-    font-size: 10.5px;
+    gap: 6px;
+    margin-top: 3px;
+    font-size: 10px;
     font-family: var(--mono);
     color: var(--text-2);
     flex-wrap: wrap;
   }
+  .swap-warn { color: var(--amber); font-weight: 700; }
+  .swap-hot { color: var(--red); font-weight: 700; background: var(--red-bg); border: 1px solid var(--red); padding: 0 4px; }
   .mem-legend {
     display: inline-flex;
     align-items: center;
-    gap: 9px;
-    font-size: 10px;
+    gap: 8px;
+    font-size: 9.5px;
     font-family: var(--mono);
     color: var(--text-3);
+    margin-left: 8px;
   }
   .mem-legend i {
     display: inline-block;
@@ -1134,51 +1248,51 @@
     justify-content: space-between;
     align-items: center;
     flex-wrap: wrap;
-    gap: 10px;
-    margin-bottom: 9px;
+    gap: 8px;
+    margin-bottom: 7px;
   }
   .charts-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
+    gap: 8px;
   }
   .charts-grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .charts-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  @media (max-width: 1120px) {
+  @media (max-width: 960px) {
     .charts-grid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
-  @media (max-width: 860px) {
+  @media (max-width: 820px) {
     .charts-grid, .charts-grid.four, .charts-grid.two { grid-template-columns: 1fr; }
   }
-  .chart-box { padding: 9px 11px; }
+  .chart-box { padding: 7px 9px; }
   .chart-title {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
     gap: 6px;
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
-    margin-bottom: 4px;
+    margin-bottom: 3px;
   }
   .chart-stat {
     font-family: var(--mono);
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 600;
     color: var(--text-2);
     white-space: nowrap;
   }
   .legend {
     display: flex;
-    gap: 10px;
-    font-size: 10.5px;
+    gap: 9px;
+    font-size: 10px;
     font-family: var(--mono);
     color: var(--text-2);
     flex-wrap: wrap;
   }
   .legend span { display: inline-flex; align-items: center; gap: 4px; }
-  .swatch { width: 8px; height: 8px; border: 1px solid rgba(0,0,0,0.3); display: inline-block; flex-shrink: 0; }
-  svg.sparkline { width: 100%; height: 108px; display: block; overflow: visible; cursor: crosshair; }
-  svg.mini-spark { width: 100%; height: 52px; display: block; overflow: visible; }
+  .swatch { width: 7px; height: 7px; border: 1px solid rgba(0,0,0,0.3); display: inline-block; flex-shrink: 0; }
+  svg.sparkline { width: 100%; height: 92px; display: block; overflow: visible; cursor: crosshair; }
+  svg.mini-spark { width: 100%; height: 48px; display: block; overflow: visible; }
 
   /* Floating NeXTSTEP Chart Tooltip */
   #chart-tooltip {
@@ -1475,20 +1589,25 @@
   <div id="scope-sparks" class="scope-panel active">
     <!-- OVERVIEW -->
     <section id="panel-overview" class="panel active">
-      <!-- Cluster Mode & Interconnect Schematic -->
-      <div class="next-window section-gap">
+      <!-- Unified Cluster Mode & CX7 Interconnect -->
+      <div class="next-window section-gap" id="cx7-card">
         <div class="next-titlebar">
           <div class="tb-left">
             <span class="tb-box"></span>
-            <span class="tb-title">Cluster Mode &amp; Topology</span>
+            <span class="tb-title">Cluster Mode &amp; CX7 Interconnect</span>
+            <span class="tb-sub" id="mode-current-sub">Serving engine: …</span>
           </div>
-          <span class="tb-sub" id="mode-current-sub">Serving engine: …</span>
+          <div class="tb-badges">
+            <span class="tb-badge role-idle" id="cx7-badge">MEASURING</span>
+            <button type="button" class="tb-toggle" id="btn-cx7-toggle" onclick="toggleCx7Drawer()">CX7 Chart ▸</button>
+          </div>
         </div>
         <div class="next-body">
           <div class="mode-top-row">
-            <div style="display:flex; gap:7px; flex-wrap:wrap;">
-              <button id="mode-btn-dsv41-tf" onclick="setMode('dsv41-tf')">Two Sparks · DeepSeek V4.1 Flash (TP=2)</button>
-              <button id="mode-btn-qwen4" onclick="setMode('qwen4')">One Spark · Qwen4-35B-A3B (ASUS solo)</button>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+              <button class="sm" id="mode-btn-dsv41-tf" onclick="setMode('dsv41-tf')">Two Sparks · DeepSeek V4.1 (TP=2)</button>
+              <button class="sm" id="mode-btn-qwen4" onclick="setMode('qwen4')">One Spark · Qwen4-35B (ASUS)</button>
+              <span class="engine-pills" id="engine-idle-pills"></span>
             </div>
             <div class="ablit-row">
               <span>Abliteration</span>
@@ -1496,60 +1615,51 @@
               <button id="ablit-btn" class="sm" onclick="toggleAbliteration()" disabled>…</button>
             </div>
           </div>
-          <div class="well diagram-wrap" style="margin-top:8px;" id="cluster-diagram-box">
-            <svg class="diagram-svg cluster-svg" id="cluster-topo-svg" viewBox="0 0 880 108" aria-label="DGX Sparks cluster topology">
-              <text x="440" y="58" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="11">Loading cluster topology…</text>
-            </svg>
-          </div>
-          <div id="ablit-progress" class="subtle mono" style="display:none; margin-top:8px; white-space:pre-wrap; font-size:11px; max-height:150px; overflow:auto;"></div>
-          <div id="mode-progress" class="subtle mono" style="display:none; margin-top:8px; white-space:pre-wrap; font-size:11px; max-height:150px; overflow:auto;"></div>
-        </div>
-      </div>
 
-      <!-- CX7 Interconnect Transfer Speed -->
-      <div class="next-window section-gap" id="cx7-card">
-        <div class="next-titlebar">
-          <div class="tb-left">
-            <span class="tb-box"></span>
-            <span class="tb-title">CX7 Interconnect Transfer</span>
-            <span class="tb-sub" id="cx7-sub">ConnectX-7 · MSI ⇄ ASUS · 15s samples</span>
+          <div class="well cluster-link-strip" id="cluster-link-strip">
+            <div class="subtle mono" style="grid-column:1/-1;text-align:center;">Loading cluster &amp; CX7 link…</div>
           </div>
-          <div class="tb-badges">
-            <span class="tb-badge role-idle" id="cx7-badge">MEASURING</span>
-          </div>
-        </div>
-        <div class="next-body">
-          <div class="cx7-grid">
-            <div class="well" style="padding:8px 10px; display:flex; flex-direction:column; justify-content:space-between;">
-              <div class="diagram-wrap" style="padding:0;">
-                <svg class="diagram-svg cx7-flow-svg" id="cx7-topo-svg" viewBox="0 0 540 144" aria-label="CX7 MSI to ASUS transfer diagram">
-                  <text x="270" y="76" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="11">Loading CX7 telemetry…</text>
-                </svg>
-              </div>
-              <div class="cx7-ports" id="cx7-ports"></div>
+
+          <div id="ablit-progress" class="subtle mono" style="display:none; margin-top:7px; white-space:pre-wrap; font-size:11px; max-height:150px; overflow:auto;"></div>
+          <div id="mode-progress" class="subtle mono" style="display:none; margin-top:7px; white-space:pre-wrap; font-size:11px; max-height:150px; overflow:auto;"></div>
+
+          <div class="cx7-drawer" id="cx7-drawer">
+            <div class="section-label" style="margin-bottom:6px;">
+              <span>CX7 200G Interconnect Details</span>
+              <span class="subtle mono" id="cx7-sub">ConnectX-7 · MSI ⇄ ASUS · 15s samples</span>
             </div>
-            <div class="well" style="padding:9px 11px; display:flex; flex-direction:column; justify-content:space-between;">
-              <div>
-                <div class="charts-toolbar" style="margin-bottom:4px;">
-                  <div class="legend" style="font-size:10px; gap:8px;">
-                    <span><i class="swatch" style="background:var(--green);"></i>MSI → ASUS</span>
-                    <span><i class="swatch" style="background:var(--blue);"></i>ASUS → MSI</span>
-                    <span class="chart-stat" id="stat-chart-cx7">MB/s</span>
-                  </div>
-                  <div class="seg-group" id="cx7-range-group">
-                    <button type="button" class="seg-btn" data-hours="1" onclick="setSparkHours(1)">1h</button>
-                    <button type="button" class="seg-btn active" data-hours="6" onclick="setSparkHours(6)">6h</button>
-                    <button type="button" class="seg-btn" data-hours="24" onclick="setSparkHours(24)">24h</button>
-                    <button type="button" class="seg-btn" data-hours="72" onclick="setSparkHours(72)">3d</button>
-                  </div>
+            <div class="cx7-grid">
+              <div class="well" style="padding:7px 9px; display:flex; flex-direction:column; justify-content:space-between;">
+                <div class="diagram-wrap" style="padding:0;">
+                  <svg class="diagram-svg cx7-flow-svg" id="cx7-topo-svg" viewBox="0 0 540 144" aria-label="CX7 MSI to ASUS transfer diagram">
+                    <text x="270" y="76" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="11">Loading CX7 telemetry…</text>
+                  </svg>
                 </div>
-                <svg class="sparkline" id="chart-cx7" viewBox="0 0 320 108"><text x="160" y="56" text-anchor="middle" fill="var(--text-3)" font-size="10.5" font-family="var(--mono)">Loading samples…</text></svg>
+                <div class="cx7-ports" id="cx7-ports"></div>
               </div>
-              <div class="cx7-kpis" id="cx7-kpis">
-                <div class="cx7-kpi"><div class="k">MSI → ASUS</div><div class="v tx" id="cx7-kpi-m2a">—</div><div class="s" id="cx7-kpi-m2a-sub">total —</div></div>
-                <div class="cx7-kpi"><div class="k">ASUS → MSI</div><div class="v rx" id="cx7-kpi-a2m">—</div><div class="s" id="cx7-kpi-a2m-sub">total —</div></div>
-                <div class="cx7-kpi"><div class="k">Bi-dir Total</div><div class="v" id="cx7-kpi-tot">—</div><div class="s" id="cx7-kpi-tot-sub">—</div><div class="cx7-util-bar"><div class="cx7-util-fill" id="cx7-util-fill"></div></div></div>
-                <div class="cx7-kpi"><div class="k">Window Peak</div><div class="v" id="cx7-kpi-pk">—</div><div class="s" id="cx7-kpi-pk-sub">—</div></div>
+              <div class="well" style="padding:8px 10px; display:flex; flex-direction:column; justify-content:space-between;">
+                <div>
+                  <div class="charts-toolbar" style="margin-bottom:4px;">
+                    <div class="legend" style="font-size:10px; gap:8px;">
+                      <span><i class="swatch" style="background:var(--green);"></i>MSI → ASUS</span>
+                      <span><i class="swatch" style="background:var(--blue);"></i>ASUS → MSI</span>
+                      <span class="chart-stat" id="stat-chart-cx7">MB/s</span>
+                    </div>
+                    <div class="seg-group" id="cx7-range-group">
+                      <button type="button" class="seg-btn" data-hours="1" onclick="setSparkHours(1)">1h</button>
+                      <button type="button" class="seg-btn active" data-hours="6" onclick="setSparkHours(6)">6h</button>
+                      <button type="button" class="seg-btn" data-hours="24" onclick="setSparkHours(24)">24h</button>
+                      <button type="button" class="seg-btn" data-hours="72" onclick="setSparkHours(72)">3d</button>
+                    </div>
+                  </div>
+                  <svg class="sparkline" id="chart-cx7" viewBox="0 0 320 92"><text x="160" y="48" text-anchor="middle" fill="var(--text-3)" font-size="10.5" font-family="var(--mono)">Loading samples…</text></svg>
+                </div>
+                <div class="cx7-kpis" id="cx7-kpis">
+                  <div class="cx7-kpi"><div class="k">MSI → ASUS</div><div class="v tx" id="cx7-kpi-m2a">—</div><div class="s" id="cx7-kpi-m2a-sub">total —</div></div>
+                  <div class="cx7-kpi"><div class="k">ASUS → MSI</div><div class="v rx" id="cx7-kpi-a2m">—</div><div class="s" id="cx7-kpi-a2m-sub">total —</div></div>
+                  <div class="cx7-kpi"><div class="k">Bi-dir Total</div><div class="v" id="cx7-kpi-tot">—</div><div class="s" id="cx7-kpi-tot-sub">—</div><div class="cx7-util-bar"><div class="cx7-util-fill" id="cx7-util-fill"></div></div></div>
+                  <div class="cx7-kpi"><div class="k">Window Peak</div><div class="v" id="cx7-kpi-pk">—</div><div class="s" id="cx7-kpi-pk-sub">—</div></div>
+                </div>
               </div>
             </div>
           </div>
@@ -1559,8 +1669,8 @@
       <!-- Node Cards -->
       <div class="two-col" id="nodes-grid"></div>
 
-      <!-- Engines / Media Workflow (collapses cleanly when both inactive) -->
-      <div id="engines-container" class="section-gap"></div>
+      <!-- Engines / Media Workflow (hidden when both inactive — shown as inline pills above) -->
+      <div id="engines-container"></div>
 
       <!-- Hardware Telemetry Window -->
       <div class="next-window">
@@ -1587,19 +1697,19 @@
           <div class="charts-grid four">
             <div class="well chart-box">
               <div class="chart-title"><span>GPU Temp</span><span class="chart-stat" id="stat-chart-temp">°C</span></div>
-              <svg class="sparkline" id="chart-temp" viewBox="0 0 320 108"><text x="160" y="56" text-anchor="middle" fill="var(--text-3)" font-size="10.5" font-family="var(--mono)">Loading samples…</text></svg>
+              <svg class="sparkline" id="chart-temp" viewBox="0 0 320 92"><text x="160" y="48" text-anchor="middle" fill="var(--text-3)" font-size="10.5" font-family="var(--mono)">Loading samples…</text></svg>
             </div>
             <div class="well chart-box">
               <div class="chart-title"><span>GPU Util</span><span class="chart-stat" id="stat-chart-util">%</span></div>
-              <svg class="sparkline" id="chart-util" viewBox="0 0 320 108"><text x="160" y="56" text-anchor="middle" fill="var(--text-3)" font-size="10.5" font-family="var(--mono)">Loading samples…</text></svg>
+              <svg class="sparkline" id="chart-util" viewBox="0 0 320 92"><text x="160" y="48" text-anchor="middle" fill="var(--text-3)" font-size="10.5" font-family="var(--mono)">Loading samples…</text></svg>
             </div>
             <div class="well chart-box">
               <div class="chart-title"><span>CPU Usage</span><span class="chart-stat" id="stat-chart-cpu">%</span></div>
-              <svg class="sparkline" id="chart-cpu" viewBox="0 0 320 108"><text x="160" y="56" text-anchor="middle" fill="var(--text-3)" font-size="10.5" font-family="var(--mono)">Loading samples…</text></svg>
+              <svg class="sparkline" id="chart-cpu" viewBox="0 0 320 92"><text x="160" y="48" text-anchor="middle" fill="var(--text-3)" font-size="10.5" font-family="var(--mono)">Loading samples…</text></svg>
             </div>
             <div class="well chart-box">
               <div class="chart-title"><span>Unified RAM</span><span class="chart-stat" id="stat-chart-ram">GiB</span></div>
-              <svg class="sparkline" id="chart-ram" viewBox="0 0 320 108"><text x="160" y="56" text-anchor="middle" fill="var(--text-3)" font-size="10.5" font-family="var(--mono)">Loading samples…</text></svg>
+              <svg class="sparkline" id="chart-ram" viewBox="0 0 320 92"><text x="160" y="48" text-anchor="middle" fill="var(--text-3)" font-size="10.5" font-family="var(--mono)">Loading samples…</text></svg>
             </div>
           </div>
         </div>
@@ -1664,7 +1774,7 @@
     </section>
   </div>
 
-  <!-- ===== VPS SCOPE ===== -->
+  <!-- ===== VPS SCOPE (Streamlined Proxy Console) ===== -->
   <div id="scope-vps" class="scope-panel">
     <div class="err-banner" id="vps-error"></div>
 
@@ -1683,36 +1793,18 @@
       </div>
       <div class="next-body">
         <div class="well diagram-wrap">
-          <svg class="diagram-svg topo-svg" id="vps-topo-svg" viewBox="0 0 920 182" aria-label="VPS and fancyss traffic topology">
-            <text x="460" y="96" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="11">Loading VPS topology…</text>
+          <svg class="diagram-svg topo-svg" id="vps-topo-svg" viewBox="0 0 920 162" aria-label="VPS and fancyss traffic topology">
+            <text x="460" y="84" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="11">Loading VPS topology…</text>
           </svg>
         </div>
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-top:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-top:6px;">
           <div class="ip-strip" id="vps-ip-strip"></div>
           <div class="subtle mono" id="vps-identity">Collecting host metadata...</div>
         </div>
       </div>
     </div>
 
-    <!-- 2. System Vitals (Arc Gauges + Live Throughput & Conns) -->
-    <div class="next-window section-gap">
-      <div class="next-titlebar">
-        <div class="tb-left">
-          <span class="tb-box"></span>
-          <span class="tb-title">System Vitals</span>
-          <span class="tb-sub">CPU · Memory · Disk · Interface</span>
-        </div>
-        <span class="tb-sub" id="vps-uptime-sub">uptime —</span>
-      </div>
-      <div class="next-body">
-        <div class="vitals-grid" id="vps-vitals-grid">
-          <div class="well empty-state" style="grid-column:1/-1;">Waiting for VPS telemetry...</div>
-        </div>
-        <div class="load-strip" id="vps-load-strip"></div>
-      </div>
-    </div>
-
-    <!-- 3. Router & Latency Comparison | Usage, Billing & Bandwidth -->
+    <!-- 2. Router & Latency Comparison | VPS Proxy Health & Allowance -->
     <div class="two-col ratio-60-40">
       <div class="next-window">
         <div class="next-titlebar">
@@ -1733,73 +1825,76 @@
         <div class="next-titlebar">
           <div class="tb-left">
             <span class="tb-box"></span>
-            <span class="tb-title">Usage &amp; Charges</span>
+            <span class="tb-title">VPS Vitals &amp; Allowance</span>
           </div>
-          <span class="tb-sub">estimated from plan rate</span>
+          <span class="tb-sub" id="vps-uptime-sub">uptime —</span>
         </div>
-        <div class="next-body" id="billing-body"><div class="well empty-state">Calculating cycle estimate...</div></div>
+        <div class="next-body">
+          <div class="vps-vitals-compact">
+            <div id="vps-vitals-grid"><div class="well empty-state">Waiting for VPS telemetry...</div></div>
+            <div id="billing-body"></div>
+          </div>
+        </div>
       </div>
     </div>
 
-    <!-- 4. SSH Scanners & Fail2ban Visual Security Console -->
+    <!-- 3. Compact 1-Line SSH Scanners & Fail2ban Summary (expandable) -->
     <div class="next-window section-gap">
-      <div class="next-titlebar">
-        <div class="tb-left">
-          <span class="tb-box"></span>
-          <span class="tb-title">SSH Scanners &amp; Fail2ban</span>
-          <span class="tb-sub">VPS journal 24h · sshd jail</span>
-        </div>
-        <div class="tb-badges">
-          <span class="tb-badge warn" id="sec-ban-badge">BANNED —</span>
-          <span class="tb-badge warn" id="sec-f2b-badge">FAIL2BAN —</span>
-        </div>
-      </div>
-      <div class="next-body">
-        <div class="metrics-row" id="sec-metrics"></div>
-        <div class="three-col">
-          <div class="well chart-box" id="sec-sources"></div>
-          <div class="well chart-box" id="sec-breakdown"></div>
-          <div class="well chart-box" id="sec-f2b"></div>
-        </div>
-        <div class="charts-grid two" style="margin-top:10px;">
-          <div class="well chart-box">
-            <div class="chart-title">
-              <span>SSH Scanner Events (1h window)</span>
-              <span class="chart-stat" id="stat-vps-chart-ssh">count</span>
-            </div>
-            <div class="legend" style="margin-bottom:2px;">
-              <span><i class="swatch" style="background:var(--green);"></i>Events · 1h</span>
-              <span><i class="swatch" style="background:var(--blue);"></i>Unique IPs · 1h</span>
-            </div>
-            <svg class="sparkline" id="vps-chart-ssh" viewBox="0 0 320 108"></svg>
+      <div class="next-body" style="padding:6px 10px;">
+        <div class="vps-sec-bar">
+          <div class="vps-sec-bar-left" id="vps-sec-summary">
+            <span class="pill ok">SSH</span>
+            <span class="subtle">Checking SSH scanners &amp; Fail2ban…</span>
           </div>
-          <div class="well chart-box">
-            <div class="chart-title">
-              <span>Fail2ban Bans</span>
-              <span class="chart-stat" id="stat-vps-chart-f2b">count</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            <button type="button" class="sm" id="btn-sec-details" onclick="toggleVpsSecDetails()">Security Details ▸</button>
+          </div>
+        </div>
+        <div class="vps-sec-drawer" id="vps-sec-drawer">
+          <div class="metrics-row" id="sec-metrics"></div>
+          <div class="three-col">
+            <div class="well chart-box" id="sec-sources"></div>
+            <div class="well chart-box" id="sec-breakdown"></div>
+            <div class="well chart-box" id="sec-f2b"></div>
+          </div>
+          <div class="charts-grid two" style="margin-top:8px;">
+            <div class="well chart-box">
+              <div class="chart-title">
+                <span>SSH Scanner Events (1h window)</span>
+                <span class="chart-stat" id="stat-vps-chart-ssh">count</span>
+              </div>
+              <div class="legend" style="margin-bottom:2px;">
+                <span><i class="swatch" style="background:var(--green);"></i>Events · 1h</span>
+                <span><i class="swatch" style="background:var(--blue);"></i>Unique IPs · 1h</span>
+              </div>
+              <svg class="sparkline" id="vps-chart-ssh" viewBox="0 0 320 92"></svg>
             </div>
-            <div class="legend" style="margin-bottom:2px;">
-              <span><i class="swatch" style="background:var(--red);"></i>Banned now</span>
-              <span><i class="swatch" style="background:var(--blue);"></i>Total banned</span>
+            <div class="well chart-box">
+              <div class="chart-title">
+                <span>Fail2ban Bans</span>
+                <span class="chart-stat" id="stat-vps-chart-f2b">count</span>
+              </div>
+              <div class="legend" style="margin-bottom:2px;">
+                <span><i class="swatch" style="background:var(--red);"></i>Banned now</span>
+                <span><i class="swatch" style="background:var(--blue);"></i>Total banned</span>
+              </div>
+              <svg class="sparkline" id="vps-chart-f2b" viewBox="0 0 320 92"></svg>
             </div>
-            <svg class="sparkline" id="vps-chart-f2b" viewBox="0 0 320 108"></svg>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- 5. VPS & Proxy Telemetry Charts -->
+    <!-- 4. Proxy Telemetry Charts (4 essential in 1 row; +4 host charts toggleable) -->
     <div class="next-window">
       <div class="next-titlebar">
         <div class="tb-left">
           <span class="tb-box"></span>
-          <span class="tb-title">VPS &amp; Proxy Telemetry</span>
+          <span class="tb-title">Proxy Telemetry</span>
+          <span class="tb-sub">15s samples · SQLite 7-day ring</span>
         </div>
-        <span class="tb-sub">SQLite 7-day ring · hover to inspect</span>
-      </div>
-      <div class="next-body">
-        <div class="charts-toolbar">
-          <div class="muted">15s samples · system load, disk I/O, network, router latency &amp; fancyss probes</div>
+        <div class="tb-badges">
+          <button type="button" class="tb-toggle" id="btn-vps-extra-charts" onclick="toggleVpsExtraCharts()">More Charts ▸</button>
           <div class="seg-group" id="vps-range-group">
             <button type="button" class="seg-btn" data-hours="1" onclick="setVpsHours(1)">1h</button>
             <button type="button" class="seg-btn active" data-hours="6" onclick="setVpsHours(6)">6h</button>
@@ -1808,43 +1903,47 @@
             <button type="button" class="seg-btn" data-hours="168" onclick="setVpsHours(168)">7d</button>
           </div>
         </div>
+      </div>
+      <div class="next-body">
         <div class="charts-grid four">
-          <div class="well chart-box">
-            <div class="chart-title"><span>CPU Usage</span><span class="chart-stat" id="stat-vps-chart-cpu">%</span></div>
-            <svg class="sparkline" id="vps-chart-cpu" viewBox="0 0 320 108"></svg>
-          </div>
-          <div class="well chart-box">
-            <div class="chart-title"><span>Memory Used</span><span class="chart-stat" id="stat-vps-chart-mem">MiB</span></div>
-            <svg class="sparkline" id="vps-chart-mem" viewBox="0 0 320 108"></svg>
-          </div>
           <div class="well chart-box">
             <div class="chart-title"><span>Network</span><span class="chart-stat" id="stat-vps-chart-net">Mbps</span></div>
             <div class="legend" style="font-size:9.5px;margin-bottom:2px;"><span><i class="swatch" style="background:var(--green);"></i>TX</span><span><i class="swatch" style="background:var(--blue);"></i>RX</span></div>
-            <svg class="sparkline" id="vps-chart-net" viewBox="0 0 320 108"></svg>
-          </div>
-          <div class="well chart-box">
-            <div class="chart-title"><span>sing-box Conns</span><span class="chart-stat" id="stat-vps-chart-conns">cnt</span></div>
-            <div class="legend" style="font-size:9.5px;margin-bottom:2px;"><span><i class="swatch" style="background:var(--green);"></i>Total</span><span><i class="swatch" style="background:var(--blue);"></i>IPv6</span></div>
-            <svg class="sparkline" id="vps-chart-conns" viewBox="0 0 320 108"></svg>
+            <svg class="sparkline" id="vps-chart-net" viewBox="0 0 320 92"></svg>
           </div>
           <div class="well chart-box">
             <div class="chart-title"><span>Router → VPS Ping</span><span class="chart-stat" id="stat-vps-chart-ping">ms</span></div>
             <div class="legend" style="font-size:9.5px;margin-bottom:2px;"><span><i class="swatch" style="background:var(--green);"></i>IPv4</span><span><i class="swatch" style="background:var(--blue);"></i>IPv6</span></div>
-            <svg class="sparkline" id="vps-chart-ping" viewBox="0 0 320 108"></svg>
+            <svg class="sparkline" id="vps-chart-ping" viewBox="0 0 320 92"></svg>
           </div>
           <div class="well chart-box">
-            <div class="chart-title"><span>Fancyss Probe</span><span class="chart-stat" id="stat-vps-chart-health">ms</span></div>
+            <div class="chart-title"><span>Fancyss Foreign Probe</span><span class="chart-stat" id="stat-vps-chart-health">ms</span></div>
             <div class="legend" style="font-size:9.5px;margin-bottom:2px;"><span><i class="swatch" style="background:var(--green);"></i>Fgn v4</span><span><i class="swatch" style="background:var(--blue);"></i>Fgn v6</span></div>
-            <svg class="sparkline" id="vps-chart-health" viewBox="0 0 320 108"></svg>
+            <svg class="sparkline" id="vps-chart-health" viewBox="0 0 320 92"></svg>
+          </div>
+          <div class="well chart-box">
+            <div class="chart-title"><span>CPU Usage</span><span class="chart-stat" id="stat-vps-chart-cpu">%</span></div>
+            <svg class="sparkline" id="vps-chart-cpu" viewBox="0 0 320 92"></svg>
+          </div>
+        </div>
+        <div class="charts-grid four vps-extra-charts" id="vps-extra-charts">
+          <div class="well chart-box">
+            <div class="chart-title"><span>Memory Used</span><span class="chart-stat" id="stat-vps-chart-mem">MiB</span></div>
+            <svg class="sparkline" id="vps-chart-mem" viewBox="0 0 320 92"></svg>
+          </div>
+          <div class="well chart-box">
+            <div class="chart-title"><span>sing-box Conns</span><span class="chart-stat" id="stat-vps-chart-conns">cnt</span></div>
+            <div class="legend" style="font-size:9.5px;margin-bottom:2px;"><span><i class="swatch" style="background:var(--green);"></i>Total</span><span><i class="swatch" style="background:var(--blue);"></i>IPv6</span></div>
+            <svg class="sparkline" id="vps-chart-conns" viewBox="0 0 320 92"></svg>
           </div>
           <div class="well chart-box">
             <div class="chart-title"><span>Load Avg (1m)</span><span class="chart-stat" id="stat-vps-chart-load">load</span></div>
-            <svg class="sparkline" id="vps-chart-load" viewBox="0 0 320 108"></svg>
+            <svg class="sparkline" id="vps-chart-load" viewBox="0 0 320 92"></svg>
           </div>
           <div class="well chart-box">
             <div class="chart-title"><span>Disk I/O</span><span class="chart-stat" id="stat-vps-chart-diskio">kB/s</span></div>
             <div class="legend" style="font-size:9.5px;margin-bottom:2px;"><span><i class="swatch" style="background:var(--purple);"></i>Write</span><span><i class="swatch" style="background:var(--teal);"></i>Read</span></div>
-            <svg class="sparkline" id="vps-chart-diskio" viewBox="0 0 320 108"></svg>
+            <svg class="sparkline" id="vps-chart-diskio" viewBox="0 0 320 92"></svg>
           </div>
         </div>
       </div>
@@ -2010,9 +2109,50 @@ let vpsCache = null;
 let sparkHours = 6;
 let vpsHours = 6;
 let histGroupMode = true;
+let cx7DrawerOpen = localStorage.getItem('cx7_drawer') === '1';
+let vpsSecDetailsOpen = false;
+let vpsExtraChartsOpen = false;
+let cx7WindowPeakBps = null;
 const expandedSessionIds = new Set();
 const expandedGroupKeys = new Set();
 const CHART_STORE = {};
+
+function applyDrawerStates() {
+  const cx7Dr = document.getElementById('cx7-drawer');
+  const cx7Btn = document.getElementById('btn-cx7-toggle');
+  if (cx7Dr) cx7Dr.classList.toggle('open', cx7DrawerOpen);
+  if (cx7Btn) {
+    cx7Btn.classList.toggle('open', cx7DrawerOpen);
+    cx7Btn.textContent = cx7DrawerOpen ? 'CX7 Chart ▾' : 'CX7 Chart ▸';
+  }
+  const secDr = document.getElementById('vps-sec-drawer');
+  const secBtn = document.getElementById('btn-sec-details');
+  if (secDr) secDr.classList.toggle('open', vpsSecDetailsOpen);
+  if (secBtn) {
+    secBtn.classList.toggle('primary', vpsSecDetailsOpen);
+    secBtn.textContent = vpsSecDetailsOpen ? 'Hide Security ▾' : 'Security Details ▸';
+  }
+  const exCh = document.getElementById('vps-extra-charts');
+  const exBtn = document.getElementById('btn-vps-extra-charts');
+  if (exCh) exCh.classList.toggle('open', vpsExtraChartsOpen);
+  if (exBtn) {
+    exBtn.classList.toggle('open', vpsExtraChartsOpen);
+    exBtn.textContent = vpsExtraChartsOpen ? 'Less Charts ▾' : 'More Charts ▸';
+  }
+}
+function toggleCx7Drawer() {
+  cx7DrawerOpen = !cx7DrawerOpen;
+  localStorage.setItem('cx7_drawer', cx7DrawerOpen ? '1' : '0');
+  applyDrawerStates();
+}
+function toggleVpsSecDetails() {
+  vpsSecDetailsOpen = !vpsSecDetailsOpen;
+  applyDrawerStates();
+}
+function toggleVpsExtraCharts() {
+  vpsExtraChartsOpen = !vpsExtraChartsOpen;
+  applyDrawerStates();
+}
 
 // --- Utility helpers ---
 function esc(s) {
@@ -2333,7 +2473,7 @@ function drawMultiChart(svgId, seriesList, opts) {
   opts = opts || {};
   const svg = document.getElementById(svgId);
   if (!svg) return;
-  const W = 320, H = 108, padL = 36, padR = 8, padT = 8, padB = 18;
+  const W = 320, H = 92, padL = 36, padR = 8, padT = 7, padB = 16;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const valid = [];
@@ -2544,71 +2684,99 @@ function updateSparksScopePill(nodes) {
   const online = nodes.filter(n => n.online).length;
   const dot = document.getElementById('scope-dot-sparks');
   const meta = document.getElementById('scope-meta-sparks');
-  if (dot) dot.className = 'scope-dot' + (online === nodes.length && nodes.length > 0 ? '' : (online > 0 ? ' warn' : ' off'));
-  if (meta) meta.textContent = nodes.length ? `${online}/${nodes.length}` : '—';
+  const warns = [];
+  nodes.forEach(n => {
+    if (!n.online) return;
+    const swapG = (n.memory && n.memory.swap_used_mib ? n.memory.swap_used_mib : 0) / 1024;
+    const cpuT = n.cpu_temp || 0;
+    const gpuT = (n.gpu && n.gpu.temp) || 0;
+    const shortN = (n.name || n.id).replace(' Spark', '');
+    if (swapG >= 4) warns.push(`${shortN} swap ${swapG.toFixed(1)}G`);
+    if (cpuT >= 85) warns.push(`${shortN} CPU ${cpuT.toFixed(0)}°C`);
+    if (gpuT >= 80) warns.push(`${shortN} GPU ${gpuT.toFixed(0)}°C`);
+  });
+  const hasWarn = warns.length > 0;
+  if (dot) dot.className = 'scope-dot' + (online === 0 ? ' off' : (online < nodes.length || hasWarn ? ' warn' : ''));
+  if (meta) {
+    meta.textContent = nodes.length ? `${online}/${nodes.length}${hasWarn ? ' · !' : ''}` : '—';
+    meta.className = 'scope-meta' + (hasWarn ? ' warn' : '');
+    meta.title = hasWarn ? warns.join(' · ') : '';
+  }
 }
 
 function renderClusterDiagram(nodes) {
-  const svg = document.getElementById('cluster-topo-svg');
-  if (!svg) return;
+  const strip = document.getElementById('cluster-link-strip');
   const sp2 = nodes.find(n => n.id === 'sp2');
   const sp1 = nodes.find(n => n.id === 'sp1');
   const mode = (clusterModeCache && clusterModeCache.current) || 'idle';
   const tp2Active = mode === 'dsv41-tf';
   const soloActive = mode === 'qwen4';
 
-  const nodeBox = (x, n, fallbackName, roleLabel) => {
-    const online = n ? n.online : false;
-    const roleObj = (n && clusterRolesCache) ? clusterRolesCache[n.id] : null;
-    const badgeTxt = roleObj ? roleObj.badge : roleLabel;
-    const isBusy = n && (n.workloads || []).length > 0;
-    const headBg = !online ? '#5c1919' : (roleObj && roleObj.role === 'head' ? '#5a3a10' : (roleObj && roleObj.role === 'worker' ? '#3b1d6e' : 'var(--titlebar)'));
-    const memPct = n && n.memory && n.memory.total_mib ? Math.min(100, (n.memory.used_mib || 0) / n.memory.total_mib * 100) : 0;
-    const gpuTemp = n && n.gpu && n.gpu.temp != null ? n.gpu.temp.toFixed(0) + '°C' : '—';
-    const powerW = n && n.gpu && n.gpu.power != null ? n.gpu.power.toFixed(1) + 'W' : '—';
-    const hostTxt = n ? (privacyMode ? (n.id === 'sp1' ? 'spark-01' : 'spark-02') : n.hostname) : fallbackName;
-    const subTxt = isBusy ? `${n.workloads.length} active · ${n.workloads[0].title}` : (online ? 'Standby · ready' : 'Offline');
-    const shortSub = subTxt.length > 31 ? subTxt.slice(0, 30) + '…' : subTxt;
-    const ramColor = memPct >= 90 ? 'var(--red)' : (memPct >= 75 ? 'var(--amber)' : 'var(--blue)');
-    const tempClr = n && n.gpu && n.gpu.temp >= 80 ? 'var(--red)' : (n && n.gpu && n.gpu.temp >= 68 ? 'var(--amber)' : 'var(--text)');
-    return `
-      <rect x="${x + 2}" y="12" width="290" height="86" fill="var(--svg-shadow)" />
-      <rect x="${x}" y="10" width="290" height="86" fill="var(--well)" stroke="var(--frame)" stroke-width="1.2" />
-      <rect x="${x}" y="10" width="290" height="22" fill="${headBg}" stroke="var(--frame)" stroke-width="1" />
-      <circle cx="${x + 12}" cy="21" r="3.6" fill="${online ? '#34d399' : '#f87171'}" />
-      <text x="${x + 22}" y="24.5" fill="#f4f5f7" font-family="var(--sans)" font-size="11" font-weight="700">${esc(n ? n.name : fallbackName)}</text>
-      <text x="${x + 281}" y="24.5" text-anchor="end" fill="#e5e7eb" font-family="var(--mono)" font-size="9.5" font-weight="700">${esc(badgeTxt)}</text>
-      <text x="${x + 11}" y="48" fill="var(--text-3)" font-family="var(--mono)" font-size="10">${esc(hostTxt)} · ${esc(shortSub)}</text>
-      <text x="${x + 11}" y="66" fill="${tempClr}" font-family="var(--mono)" font-size="11" font-weight="700">GPU ${esc(gpuTemp)}</text>
-      <text x="${x + 92}" y="66" fill="var(--text)" font-family="var(--mono)" font-size="11" font-weight="700">${esc(powerW)}</text>
-      <text x="${x + 279}" y="66" text-anchor="end" fill="var(--text-2)" font-family="var(--mono)" font-size="10.5">RAM ${memPct.toFixed(0)}%</text>
-      <rect x="${x + 11}" y="74" width="268" height="8" fill="var(--gauge-track)" stroke="var(--line)" stroke-width="0.8" />
-      <rect x="${x + 11}" y="74" width="${(2.68 * memPct).toFixed(1)}" height="8" fill="${ramColor}" />
-    `;
-  };
-
-  const linkColor = tp2Active ? 'var(--purple)' : (soloActive ? 'var(--blue)' : 'var(--bevel-lo)');
-  const linkLabel = tp2Active ? 'TP=2 · TENSORFOLD' : (soloActive ? 'SOLO ON ASUS' : 'QSFP / LAN');
-  const linkSub = tp2Active ? 'Rank 0 ⇄ Rank 1' : (soloActive ? 'MSI drained / free' : 'No serving engine');
-  const linkClass = tp2Active ? 'flow-anim' : '';
-
   const modeSub = document.getElementById('mode-current-sub');
   if (modeSub) {
     const busyList = nodes.filter(n => (n.workloads || []).some(w => w.category !== 'llm')).map(n => n.name.replace(' Spark', ''));
-    let txt = 'Serving engine: ' + modeLabel(mode);
-    if (mode === 'idle' && busyList.length) txt += ` · Compute active on ${busyList.join(', ')}`;
+    let txt = 'Serving: ' + modeLabel(mode);
+    if (mode === 'idle' && busyList.length) txt += ` · Compute: ${busyList.join(', ')}`;
     modeSub.textContent = txt;
   }
+  if (!strip) return;
 
-  svg.innerHTML = `
-    ${nodeBox(14, sp2, 'ASUS Spark (sp2)', 'HEAD / SOLO')}
-    <line x1="306" y1="53" x2="574" y2="53" stroke="${linkColor}" stroke-width="${tp2Active ? 2.6 : 1.5}" class="${linkClass}" />
-    <polygon points="313,49 304,53 313,57" fill="${linkColor}" />
-    <polygon points="567,49 576,53 567,57" fill="${linkColor}" />
-    <rect x="366" y="34" width="148" height="38" fill="var(--win-bg)" stroke="var(--frame)" stroke-width="1" />
-    <text x="440" y="50" text-anchor="middle" fill="${tp2Active ? 'var(--purple)' : 'var(--text)'}" font-family="var(--mono)" font-size="10" font-weight="700">${esc(linkLabel)}</text>
-    <text x="440" y="64" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="9.5">${esc(linkSub)}</text>
-    ${nodeBox(576, sp1, 'MSI Spark (sp1)', 'WORKER / MEDIA')}
+  const c1 = (sp1 && sp1.online && sp1.cx7) ? sp1.cx7 : null;
+  const c2 = (sp2 && sp2.online && sp2.cx7) ? sp2.cx7 : null;
+  const m2aBps = (c1 && c1.tx_bps != null) ? c1.tx_bps : ((c2 && c2.rx_bps != null) ? c2.rx_bps : null);
+  const a2mBps = (c2 && c2.tx_bps != null) ? c2.tx_bps : ((c1 && c1.rx_bps != null) ? c1.rx_bps : null);
+  const upCount = Math.max(c1 ? (c1.up_count || 0) : 0, c2 ? (c2.up_count || 0) : 0);
+  const maxSpdMbps = Math.max(c1 ? (c1.max_speed_mbps || 0) : 0, c2 ? (c2.max_speed_mbps || 0) : 0);
+  const spdLabel = maxSpdMbps >= 1000 ? `${Math.round(maxSpdMbps / 1000)}G` : (maxSpdMbps > 0 ? `${maxSpdMbps}M` : '—');
+  const m2aActive = m2aBps != null && m2aBps >= 256 * 1024;
+  const a2mActive = a2mBps != null && a2mBps >= 256 * 1024;
+
+  const mkEndpoint = (n, fallbackName, fallbackRole) => {
+    const online = !!(n && n.online);
+    const roleObj = (n && clusterRolesCache) ? clusterRolesCache[n.id] : null;
+    const roleTxt = roleObj ? roleObj.badge : fallbackRole;
+    const swapG = n && n.memory && n.memory.swap_used_mib ? n.memory.swap_used_mib / 1024 : 0;
+    const cpuT = n && n.cpu_temp != null ? n.cpu_temp : 0;
+    const warnTxt = swapG >= 8 ? `SWAP ${swapG.toFixed(0)}G` : (cpuT >= 85 ? `CPU ${cpuT.toFixed(0)}°C` : '');
+    const hostTxt = n ? (privacyMode ? (n.id === 'sp1' ? 'spark-01' : 'spark-02') : n.hostname) : fallbackName;
+    const jobsCnt = n && n.workloads ? n.workloads.length : 0;
+    return `
+      <div class="cl-endpoint">
+        <div class="cl-ep-main">
+          <div class="cl-ep-name"><span class="dot ${online ? '' : 'off'}"></span><span>${esc(n ? n.name : fallbackName)}</span></div>
+          <div class="cl-ep-sub">${esc(hostTxt)} · ${jobsCnt ? jobsCnt + ' job' + (jobsCnt > 1 ? 's' : '') : (online ? 'standby' : 'offline')}</div>
+        </div>
+        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex-shrink:0;">
+          <span class="pill ${roleObj && roleObj.role === 'head' ? 'rl' : (roleObj && roleObj.role === 'worker' ? 'video' : 'other')}">${esc(roleTxt)}</span>
+          ${warnTxt ? `<span class="pill bad" style="font-size:8.5px;">${esc(warnTxt)}</span>` : ''}
+        </div>
+      </div>
+    `;
+  };
+
+  const linkLabel = tp2Active ? 'TP=2 · TENSORFOLD' : (soloActive ? 'SOLO ON ASUS' : (upCount > 0 ? `${upCount}× ${spdLabel} CX7` : 'CX7 OFFLINE'));
+  const pkTxt = cx7WindowPeakBps != null && cx7WindowPeakBps > 0 ? ` · pk ${fmtByteRate(cx7WindowPeakBps)}` : '';
+  const m2aTxt = m2aBps != null ? fmtByteRate(m2aBps) : '—';
+  const a2mTxt = a2mBps != null ? fmtByteRate(a2mBps) : '—';
+  const m2aClr = m2aActive ? '#0b804e' : (upCount > 0 ? 'var(--green)' : 'var(--bevel-lo)');
+  const a2mClr = a2mActive ? '#1a49c9' : (upCount > 0 ? 'var(--blue)' : 'var(--bevel-lo)');
+
+  strip.innerHTML = `
+    ${mkEndpoint(sp2, 'ASUS Spark', 'HEAD / SOLO')}
+    <div class="cl-conduit">
+      <svg class="cl-conduit-svg" viewBox="0 0 420 50" aria-label="CX7 bidirectional interconnect">
+        <line x1="12" y1="9.5" x2="412" y2="9.5" stroke="${m2aClr}" stroke-width="${m2aActive ? 2.6 : 1.4}" opacity="${m2aActive ? 1 : 0.55}" class="${m2aActive ? 'flow-anim-rev' : ''}" />
+        <polygon points="14,5.5 4,9.5 14,13.5" fill="${m2aClr}" />
+        <rect x="134" y="1" width="152" height="16" fill="var(--well)" stroke="${m2aActive ? '#0b804e' : 'var(--line)'}" stroke-width="0.9" />
+        <text x="210" y="12" text-anchor="middle" fill="#0b804e" font-family="var(--mono)" font-size="9.2" font-weight="700">← MSI→ASUS ${esc(m2aTxt)}</text>
+        <text x="210" y="28.5" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="8.4" font-weight="700">${esc(linkLabel + pkTxt)}</text>
+        <line x1="8" y1="40.5" x2="408" y2="40.5" stroke="${a2mClr}" stroke-width="${a2mActive ? 2.6 : 1.4}" opacity="${a2mActive ? 1 : 0.55}" class="${a2mActive ? 'flow-anim' : ''}" />
+        <polygon points="406,36.5 416,40.5 406,44.5" fill="${a2mClr}" />
+        <rect x="134" y="33" width="152" height="16" fill="var(--well)" stroke="${a2mActive ? '#1a49c9' : 'var(--line)'}" stroke-width="0.9" />
+        <text x="210" y="44" text-anchor="middle" fill="#1a49c9" font-family="var(--mono)" font-size="9.2" font-weight="700">ASUS→MSI ${esc(a2mTxt)} →</text>
+      </svg>
+    </div>
+    ${mkEndpoint(sp1, 'MSI Spark', 'WORKER / MEDIA')}
   `;
 }
 
@@ -2754,6 +2922,21 @@ function renderCx7Card(nodes) {
   }).join('') || `<span class="cx7-port-pill down">No CX7 interfaces reported yet</span>`;
 }
 
+function formatJobCard(w) {
+  let title = maskJobTitle(w.title, w.category);
+  let detail = maskDetail(w.detail);
+  if (!privacyMode && w.title === 'python' && w.detail) {
+    const m = w.detail.match(/(?:^|\s)-m\s+([A-Za-z0-9_.-]+)/);
+    if (m) {
+      title = m[1];
+      const modMatch = w.detail.match(/--model\s+([^\s]+)/);
+      const shortModel = modMatch ? modMatch[1].split('/').slice(-2).join('/') : '';
+      detail = shortModel ? `--model ${shortModel}` : w.detail.replace(/^.*?-m\s+\S+\s*/, '');
+    }
+  }
+  return { title, detail };
+}
+
 function renderNodes(nodes) {
   const grid = document.getElementById('nodes-grid');
   const headId = (clusterModeCache && clusterModeCache.head_node) || 'sp2';
@@ -2766,13 +2949,25 @@ function renderNodes(nodes) {
     const memTotal = n.memory.total_mib || 1;
     const memUsed = n.memory.used_mib || 0;
     const gpuMem = n.gpu.mem_mib || 0;
+    const swapMib = n.memory.swap_used_mib || 0;
+    const swapGib = swapMib / 1024;
     const memPct = Math.min(100, (memUsed / memTotal) * 100);
     const gpuPct = Math.min(100, (gpuMem / memTotal) * 100);
     const diskStr = n.disk && n.disk.used_pct != null ? `${n.disk.used_gb}/${n.disk.total_gb}G (${n.disk.used_pct}%)` : '—';
     const clusterRole = clusterRolesCache ? clusterRolesCache[n.id] : null;
     const roleBadgeHtml = clusterRole ? `<span class="tb-badge role-${esc(clusterRole.role)}">${esc(clusterRole.badge)}</span>` : '';
 
-    // Detect GB10 low-power idle util quirk (high util%, low watts, 0 GPU mem, no jobs)
+    const swapHot = n.online && swapGib >= 8;
+    const swapWarn = n.online && swapGib >= 4 && !swapHot;
+    const cpuHot = n.online && n.cpu_temp != null && n.cpu_temp >= 85;
+    const cpuWarn = n.online && n.cpu_temp != null && n.cpu_temp >= 78 && !cpuHot;
+    const gpuHot = n.online && n.gpu.temp != null && n.gpu.temp >= 80;
+    const alertBadges = [];
+    if (swapHot) alertBadges.push(`<span class="tb-badge offline">SWAP ${swapGib.toFixed(1)}G</span>`);
+    else if (swapWarn) alertBadges.push(`<span class="tb-badge warn">SWAP ${swapGib.toFixed(1)}G</span>`);
+    if (cpuHot) alertBadges.push(`<span class="tb-badge offline">CPU ${n.cpu_temp.toFixed(0)}°C</span>`);
+    else if (cpuWarn) alertBadges.push(`<span class="tb-badge warn">CPU ${n.cpu_temp.toFixed(0)}°C</span>`);
+
     const isLowPowerIdleQuirk = n.online && n.gpu.util >= 85 && n.gpu.power != null && n.gpu.power < 16 && gpuMem === 0 && !(n.workloads || []).length;
     const utilSub = isLowPowerIdleQuirk
       ? `${n.gpu.clock != null ? n.gpu.clock.toFixed(0) + ' MHz · ' : ''}idle clock quirk`
@@ -2782,23 +2977,29 @@ function renderNodes(nodes) {
 
     const gpuTempPct = n.gpu.temp != null ? Math.min(100, Math.max(0, (n.gpu.temp - 20) / 75 * 100)) : 0;
     const pwrPct = n.gpu.power != null ? Math.min(100, (n.gpu.power / 140) * 100) : 0;
+    const tempBoxCls = gpuHot || cpuHot ? 'hot-box' : (cpuWarn ? 'warn-box' : '');
+    const cpuSubCls = cpuHot ? 'hot' : (cpuWarn ? 'warn' : '');
+    const swapSpanCls = swapHot ? 'swap-hot' : (swapWarn ? 'swap-warn' : '');
 
     const workloadsHtml = (n.workloads && n.workloads.length)
-      ? n.workloads.map(w => `
-          <div class="well workload-item">
-            <div class="workload-top">
-              <div class="workload-left">
-                <span class="pill ${esc(w.category)}">${esc(w.category)}</span>
-                <span class="workload-title" title="${esc(maskJobTitle(w.title, w.category))}">${esc(maskJobTitle(w.title, w.category))}</span>
+      ? n.workloads.map(w => {
+          const fmt = formatJobCard(w);
+          return `
+            <div class="well workload-item">
+              <div class="workload-top">
+                <div class="workload-left">
+                  <span class="pill ${esc(w.category)}">${esc(w.category)}</span>
+                  <span class="workload-title" title="${esc(maskDetail(w.detail) || fmt.title)}">${esc(fmt.title)}</span>
+                </div>
+                <div class="workload-stats">
+                  ${esc(w.engine)}${w.gpu_mem_mib > 0 ? ' · GPU ' + fmtGiB(w.gpu_mem_mib) : ''}${w.elapsed ? ' · ' + esc(w.elapsed) : ''}
+                </div>
               </div>
-              <div class="workload-stats">
-                ${esc(w.engine)}${w.gpu_mem_mib > 0 ? ' · GPU ' + fmtGiB(w.gpu_mem_mib) : ''}${w.elapsed ? ' · ' + esc(w.elapsed) : ''}
-              </div>
+              <div class="workload-detail" title="${esc(maskDetail(w.detail))}" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(fmt.detail)}</div>
             </div>
-            <div class="workload-detail">${esc(maskDetail(w.detail))}</div>
-          </div>
-        `).join('')
-      : `<div class="well empty-state">${n.online ? 'Idle — no active LLM, media, or RL jobs detected' : esc(privacyMode ? 'Node unreachable' : (n.error || 'Node unreachable'))}</div>`;
+          `;
+        }).join('')
+      : `<div class="well empty-state" style="padding:8px;">${n.online ? 'Idle — no active LLM, media, or RL jobs detected' : esc(privacyMode ? 'Node unreachable' : (n.error || 'Node unreachable'))}</div>`;
 
     return `
       <div class="next-window">
@@ -2809,16 +3010,17 @@ function renderNodes(nodes) {
             <span class="tb-sub">${esc(maskHost(n))}</span>
           </div>
           <div class="tb-badges">
+            ${alertBadges.join('')}
             ${roleBadgeHtml}
             <span class="tb-badge ${n.online ? 'online' : 'offline'}">${n.online ? 'ONLINE' : 'OFFLINE'}</span>
           </div>
         </div>
         <div class="next-body">
           <div class="metrics-row">
-            <div class="well metric-box">
+            <div class="well metric-box ${tempBoxCls}">
               <div class="metric-label">GPU Temp</div>
               <div class="metric-val ${tempClass(n.gpu.temp)}">${n.gpu.temp != null ? n.gpu.temp.toFixed(0) + '°C' : '—'}</div>
-              <div class="metric-sub">CPU ${n.cpu_temp != null ? n.cpu_temp.toFixed(0) + '°C' : '—'}${n.cpu_pct != null ? ' · ' + n.cpu_pct.toFixed(0) + '%' : ''}</div>
+              <div class="metric-sub ${cpuSubCls}">CPU ${n.cpu_temp != null ? n.cpu_temp.toFixed(0) + '°C' : '—'}${n.cpu_pct != null ? ' · ' + n.cpu_pct.toFixed(0) + '%' : ''}</div>
               <div class="metric-bar"><i style="width:${gpuTempPct.toFixed(0)}%;background:${n.gpu.temp >= 80 ? 'var(--red)' : (n.gpu.temp >= 68 ? 'var(--amber)' : 'var(--green)')};"></i></div>
             </div>
             <div class="well metric-box">
@@ -2841,23 +3043,23 @@ function renderNodes(nodes) {
             </div>
           </div>
 
-          <div class="bar-block" style="margin-bottom:10px;">
+          <div class="bar-block" style="margin-bottom:8px;">
             <div class="bar-header">
-              <span>Unified Memory <span class="mem-legend" style="margin-left:6px;"><span><i style="background:var(--blue);"></i>GPU</span><span><i style="background:var(--slate);"></i>Sys</span></span></span>
+              <span>Unified Memory<span class="mem-legend"><span><i style="background:var(--blue);"></i>GPU</span><span><i style="background:var(--slate);"></i>Sys</span></span></span>
               <span class="mono">${fmtGiB(memUsed)} / ${fmtGiB(n.memory.total_mib)} (${memPct.toFixed(0)}%)</span>
             </div>
             <div class="bar-track">
               <div class="bar-fill" style="width:${memPct.toFixed(1)}%"></div>
               <div class="bar-fill gpu-layer" style="width:${gpuPct.toFixed(1)}%"></div>
             </div>
-      <div class="bar-foot" style="flex-wrap:nowrap;overflow:hidden;">
-              <span style="white-space:nowrap;">avail ${fmtGiB(n.memory.avail_mib)} · swap ${fmtGiB(n.memory.swap_used_mib)}</span>
+            <div class="bar-foot" style="flex-wrap:nowrap;overflow:hidden;">
+              <span style="white-space:nowrap;">avail ${fmtGiB(n.memory.avail_mib)} · <span class="${swapSpanCls}">swap ${fmtGiB(swapMib)}</span></span>
               <span style="white-space:nowrap;">disk ${diskStr}</span>
               <span style="white-space:nowrap;">up ${esc((n.uptime || '—').replace(/\s+days?,?\s*/g, 'd ').replace(/\s+hours?,?\s*/g, 'h ').replace(/\s+minutes?/g, 'm'))}</span>
             </div>
           </div>
 
-          <div class="section-label"><span>Active Models &amp; Jobs (${(n.workloads || []).length})</span></div>
+          <div class="section-label" style="margin-bottom:4px;"><span>Active Jobs (${(n.workloads || []).length})</span></div>
           <div class="workload-list">${workloadsHtml}</div>
         </div>
       </div>
@@ -2898,28 +3100,23 @@ function renderEngines(nodes) {
     || nodes.find(n => n.llm_metrics);
   const llm = llmNode ? llmNode.llm_metrics : null;
 
-  // Compact single-line standby bar when neither engine is active (brings charts above the fold!)
+  // Fold idle LLM & Media standby into compact inline pills inside Cluster Mode bar
+  const pillsEl = document.getElementById('engine-idle-pills');
+  if (pillsEl) {
+    const llmPill = llm
+      ? `<span class="engine-pill active">vLLM · ${llm.running > 0 ? llm.decode_tok_s.toFixed(1) + ' tok/s' : 'Ready'}</span>`
+      : `<span class="engine-pill">vLLM: Standby</span>`;
+    const vidPill = hasVid
+      ? `<span class="engine-pill media-active">Media · ${vw.active ? 'Rendering' : 'Ready'}</span>`
+      : `<span class="engine-pill">Media: Standby</span>`;
+    pillsEl.innerHTML = llmPill + vidPill;
+  }
   if (!llm && !hasVid) {
-    container.innerHTML = `
-      <div class="next-window">
-        <div class="next-body" style="padding:7px 11px;">
-          <div class="standby-strip" style="padding:0;">
-            <div class="standby-item">
-              <span class="pill other">LLM</span>
-              <span class="standby-title">LLM Engine Telemetry</span>
-              <span class="standby-desc">Standby — no vLLM /metrics endpoint</span>
-            </div>
-            <div class="standby-item">
-              <span class="pill other">MEDIA</span>
-              <span class="standby-title">Video &amp; Media Workflow</span>
-              <span class="standby-desc">Standby — no ComfyUI / Studio active</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
+    container.className = '';
+    container.innerHTML = '';
     return;
   }
+  container.className = 'section-gap';
 
   let vidCard = '';
   if (hasVid) {
@@ -3091,7 +3288,13 @@ function renderEngines(nodes) {
     llmCard = `<div class="next-window"><div class="next-titlebar"><div class="tb-left"><span class="tb-box"></span><span class="tb-title">LLM Engine Telemetry</span></div><span class="tb-badge role-idle">STANDBY</span></div><div class="next-body"><div class="well empty-state">No vLLM /metrics endpoint detected on MSI or ASUS Spark.</div></div></div>`;
   }
 
-  container.innerHTML = `<div class="two-col" style="margin-bottom:0;">${llmCard}${vidCard}</div>`;
+  if (llm && hasVid) {
+    container.innerHTML = `<div class="two-col" style="margin-bottom:0;">${llmCard}${vidCard}</div>`;
+  } else if (llm) {
+    container.innerHTML = llmCard;
+  } else {
+    container.innerHTML = vidCard;
+  }
 }
 
 async function loadMetrics() {
@@ -3155,6 +3358,8 @@ async function loadMetrics() {
     const elPkS = document.getElementById('cx7-kpi-pk-sub');
     if (elPk) elPk.textContent = allCx7.length ? fmtByteRate(peakBps) : '—';
     if (elPkS) elPkS.innerHTML = allCx7.length ? `→ ${esc(fmtByteRate(peakM2a))}<br>← ${esc(fmtByteRate(peakA2m))}` : `${sparkHours}h window`;
+    cx7WindowPeakBps = allCx7.length ? peakBps : null;
+    if (nodesCache.length) renderClusterDiagram(nodesCache);
   } catch (e) {}
 }
 
@@ -3207,95 +3412,93 @@ function renderVpsTopology(d) {
   const chStr = !hc ? '—' : (hc.ok ? fmtMs(hc.ms) : 'FAIL');
 
   svg.innerHTML = `
-    <!-- Shadowed schematic nodes -->
     <!-- 1. Home LAN -->
-    <rect x="14" y="48" width="108" height="72" fill="var(--svg-shadow)" />
-    <rect x="12" y="46" width="108" height="72" fill="var(--well)" stroke="var(--frame)" stroke-width="1.2" />
-    <rect x="12" y="46" width="108" height="20" fill="var(--titlebar)" />
-    <circle cx="22" cy="56" r="3" fill="#34d399" />
-    <text x="30" y="59.5" fill="#f4f5f7" font-family="var(--sans)" font-size="10" font-weight="700">LAN / HOME</text>
-    <text x="66" y="84" text-anchor="middle" fill="var(--text)" font-family="var(--mono)" font-size="10.5" font-weight="700">Clients</text>
-    <text x="66" y="100" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="9">NAS · Sparks</text>
+    <rect x="14" y="34" width="108" height="70" fill="var(--svg-shadow)" />
+    <rect x="12" y="32" width="108" height="70" fill="var(--well)" stroke="var(--frame)" stroke-width="1.2" />
+    <rect x="12" y="32" width="108" height="19" fill="var(--titlebar)" />
+    <circle cx="22" cy="41.5" r="3" fill="#34d399" />
+    <text x="30" y="45" fill="#f4f5f7" font-family="var(--sans)" font-size="10" font-weight="700">LAN / HOME</text>
+    <text x="66" y="70" text-anchor="middle" fill="var(--text)" font-family="var(--mono)" font-size="10.5" font-weight="700">Clients</text>
+    <text x="66" y="86" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="9">NAS · Sparks</text>
 
     <!-- Link LAN -> Router -->
-    <line x1="120" y1="82" x2="162" y2="82" stroke="var(--green)" stroke-width="2" class="flow-anim" />
-    <polygon points="156,78 164,82 156,86" fill="var(--green)" />
+    <line x1="120" y1="67" x2="162" y2="67" stroke="var(--green)" stroke-width="2" class="flow-anim" />
+    <polygon points="156,63 164,67 156,71" fill="var(--green)" />
 
     <!-- 2. ASUS Router / fancyss -->
-    <rect x="166" y="34" width="176" height="96" fill="var(--svg-shadow)" />
-    <rect x="164" y="32" width="176" height="96" fill="var(--well)" stroke="var(--frame)" stroke-width="1.2" />
-    <rect x="164" y="32" width="176" height="20" fill="${r.online ? (proxyActive ? '#134e35' : 'var(--titlebar)') : '#5c1919'}" />
-    <circle cx="175" cy="42" r="3.2" fill="${r.online ? '#34d399' : '#f87171'}" />
-    <text x="184" y="45.5" fill="#f4f5f7" font-family="var(--sans)" font-size="10" font-weight="700">${esc(routerModel)}</text>
-    <text x="332" y="45.5" text-anchor="end" fill="#d1fae5" font-family="var(--mono)" font-size="8.5" font-weight="700">${proxyActive ? 'FANCYSS ON' : (r.online ? 'OFF' : 'DOWN')}</text>
-    <text x="174" y="68" fill="var(--text)" font-family="var(--mono)" font-size="9.5" font-weight="700">${esc(activeNodeShort)}</text>
-    <text x="174" y="83" fill="var(--text-3)" font-family="var(--mono)" font-size="9">RAM ${rMemPct.toFixed(0)}% · load ${r.load && r.load[0] != null ? r.load[0].toFixed(2) : '—'}</text>
-    <rect x="174" y="90" width="156" height="6" fill="var(--gauge-track)" />
-    <rect x="174" y="90" width="${(1.56 * rMemPct).toFixed(1)}" height="6" fill="${pctColor(rMemPct, 70, 88)}" />
-    <text x="174" y="114" fill="var(--text-2)" font-family="var(--mono)" font-size="8.5">Failover: ${rc.failover_enable ? esc(backupTrim) : 'disabled'}</text>
+    <rect x="166" y="20" width="176" height="94" fill="var(--svg-shadow)" />
+    <rect x="164" y="18" width="176" height="94" fill="var(--well)" stroke="var(--frame)" stroke-width="1.2" />
+    <rect x="164" y="18" width="176" height="19" fill="${r.online ? (proxyActive ? '#134e35' : 'var(--titlebar)') : '#5c1919'}" />
+    <circle cx="175" cy="27.5" r="3.2" fill="${r.online ? '#34d399' : '#f87171'}" />
+    <text x="184" y="31" fill="#f4f5f7" font-family="var(--sans)" font-size="10" font-weight="700">${esc(routerModel)}</text>
+    <text x="332" y="31" text-anchor="end" fill="#d1fae5" font-family="var(--mono)" font-size="8.5" font-weight="700">${proxyActive ? 'FANCYSS ON' : (r.online ? 'OFF' : 'DOWN')}</text>
+    <text x="174" y="53" fill="var(--text)" font-family="var(--mono)" font-size="9.5" font-weight="700">${esc(activeNodeShort)}</text>
+    <text x="174" y="68" fill="var(--text-3)" font-family="var(--mono)" font-size="9">RAM ${rMemPct.toFixed(0)}% · load ${r.load && r.load[0] != null ? r.load[0].toFixed(2) : '—'}</text>
+    <rect x="174" y="75" width="156" height="6" fill="var(--gauge-track)" />
+    <rect x="174" y="75" width="${(1.56 * rMemPct).toFixed(1)}" height="6" fill="${pctColor(rMemPct, 70, 88)}" />
+    <text x="174" y="99" fill="var(--text-2)" font-family="var(--mono)" font-size="8.5">Failover: ${rc.failover_enable ? esc(backupTrim) : 'disabled'}</text>
 
     <!-- China Direct branch from Router -->
-    <path d="M 252 128 L 252 156 L 348 156" fill="none" stroke="${hc && hc.ok ? 'var(--teal)' : 'var(--red)'}" stroke-width="1.6" />
-    <polygon points="342,152 350,156 342,160" fill="${hc && hc.ok ? 'var(--teal)' : 'var(--red)'}" />
-    <rect x="352" y="141" width="156" height="28" fill="var(--well)" stroke="var(--frame)" stroke-width="1" />
-    <circle cx="363" cy="155" r="3" fill="${hc && hc.ok ? 'var(--teal)' : 'var(--red)'}" />
-    <text x="372" y="158.5" fill="var(--text)" font-family="var(--mono)" font-size="9.5" font-weight="700">China Direct · ${esc(chStr)}</text>
+    <path d="M 252 112 L 252 141 L 348 141" fill="none" stroke="${hc && hc.ok ? 'var(--teal)' : 'var(--red)'}" stroke-width="1.6" />
+    <polygon points="342,137 350,141 342,145" fill="${hc && hc.ok ? 'var(--teal)' : 'var(--red)'}" />
+    <rect x="352" y="128" width="156" height="26" fill="var(--well)" stroke="var(--frame)" stroke-width="1" />
+    <circle cx="363" cy="141" r="3" fill="${hc && hc.ok ? 'var(--teal)' : 'var(--red)'}" />
+    <text x="372" y="144.5" fill="var(--text)" font-family="var(--mono)" font-size="9.5" font-weight="700">China Direct · ${esc(chStr)}</text>
 
     <!-- Direct ICMP link Router -> VPS -->
-    <line x1="340" y1="78" x2="482" y2="78" stroke="${linkVpsClr}" stroke-width="2.2" class="${vpsOnline && r.online ? 'flow-anim' : ''}" />
-    <polygon points="475,74 484,78 475,82" fill="${linkVpsClr}" />
-    <rect x="358" y="44" width="108" height="28" fill="var(--win-bg)" stroke="var(--frame)" stroke-width="1" />
-    <text x="412" y="56" text-anchor="middle" fill="var(--text)" font-family="var(--mono)" font-size="9" font-weight="700">v4 ${esc(ping4Str)}</text>
-    <text x="412" y="67" text-anchor="middle" fill="var(--text-2)" font-family="var(--mono)" font-size="9" font-weight="700">v6 ${esc(ping6Str)}</text>
-    <text x="412" y="92" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="8.5">ICMP · direct</text>
+    <line x1="340" y1="64" x2="482" y2="64" stroke="${linkVpsClr}" stroke-width="2.2" class="${vpsOnline && r.online ? 'flow-anim' : ''}" />
+    <polygon points="475,60 484,64 475,68" fill="${linkVpsClr}" />
+    <rect x="358" y="30" width="108" height="28" fill="var(--win-bg)" stroke="var(--frame)" stroke-width="1" />
+    <text x="412" y="42" text-anchor="middle" fill="var(--text)" font-family="var(--mono)" font-size="9" font-weight="700">v4 ${esc(ping4Str)}</text>
+    <text x="412" y="53" text-anchor="middle" fill="var(--text-2)" font-family="var(--mono)" font-size="9" font-weight="700">v6 ${esc(ping6Str)}</text>
+    <text x="412" y="78" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="8.5">ICMP · direct</text>
 
     <!-- Failover Backup dashed arc -->
     ${rc.failover_enable ? `
-      <path d="M 340 112 Q 412 132 484 112" fill="none" stroke="var(--amber)" stroke-width="1.2" stroke-dasharray="3 3" />
-      <rect x="372" y="117" width="80" height="15" fill="var(--well)" stroke="var(--amber)" stroke-width="0.8" />
-      <text x="412" y="128" text-anchor="middle" fill="var(--amber)" font-family="var(--mono)" font-size="8.4" font-weight="700">backup #${esc(rc.backup_id || '—')}</text>
+      <path d="M 340 96 Q 412 116 484 96" fill="none" stroke="var(--amber)" stroke-width="1.2" stroke-dasharray="3 3" />
+      <rect x="372" y="101" width="80" height="15" fill="var(--well)" stroke="var(--amber)" stroke-width="0.8" />
+      <text x="412" y="112" text-anchor="middle" fill="var(--amber)" font-family="var(--mono)" font-size="8.4" font-weight="700">backup #${esc(rc.backup_id || '—')}</text>
     ` : ''}
 
-    <!-- 3. Seoul VPS + Xray -->
-    <rect x="488" y="24" width="224" height="114" fill="var(--svg-shadow)" />
-    <rect x="486" y="22" width="224" height="114" fill="var(--well)" stroke="var(--frame)" stroke-width="1.2" />
-    <rect x="486" y="22" width="224" height="21" fill="${vpsOnline ? '#143d66' : '#5c1919'}" />
-    <circle cx="497" cy="32.5" r="3.2" fill="${vpsOnline ? '#34d399' : '#f87171'}" />
-    <text x="506" y="36" fill="#f4f5f7" font-family="var(--sans)" font-size="10.5" font-weight="700">${esc(vpsName)}</text>
-    <text x="702" y="36" text-anchor="end" fill="#bae6fd" font-family="var(--mono)" font-size="8.5" font-weight="700">${esc(vpsHost)}</text>
+    <!-- 3. Seoul VPS + sing-box -->
+    <rect x="488" y="11" width="224" height="110" fill="var(--svg-shadow)" />
+    <rect x="486" y="9" width="224" height="110" fill="var(--well)" stroke="var(--frame)" stroke-width="1.2" />
+    <rect x="486" y="9" width="224" height="20" fill="${vpsOnline ? '#143d66' : '#5c1919'}" />
+    <circle cx="497" cy="19" r="3.2" fill="${vpsOnline ? '#34d399' : '#f87171'}" />
+    <text x="506" y="22.5" fill="#f4f5f7" font-family="var(--sans)" font-size="10.5" font-weight="700">${esc(vpsName)}</text>
+    <text x="702" y="22.5" text-anchor="end" fill="#bae6fd" font-family="var(--mono)" font-size="8.5" font-weight="700">${esc(vpsHost)}</text>
 
-    <text x="496" y="59" fill="var(--text-2)" font-family="var(--mono)" font-size="9">CPU ${cpuPct.toFixed(1)}%</text>
+    <text x="496" y="44" fill="var(--text-2)" font-family="var(--mono)" font-size="9">CPU ${cpuPct.toFixed(1)}%</text>
+    <rect x="556" y="37" width="142" height="7" fill="var(--gauge-track)" />
+    <rect x="556" y="37" width="${(1.42 * cpuPct).toFixed(1)}" height="7" fill="${pctColor(cpuPct, 65, 85)}" />
+
+    <text x="496" y="59" fill="var(--text-2)" font-family="var(--mono)" font-size="9">RAM ${memPct.toFixed(0)}%</text>
     <rect x="556" y="52" width="142" height="7" fill="var(--gauge-track)" />
-    <rect x="556" y="52" width="${(1.42 * cpuPct).toFixed(1)}" height="7" fill="${pctColor(cpuPct, 65, 85)}" />
+    <rect x="556" y="52" width="${(1.42 * memPct).toFixed(1)}" height="7" fill="${pctColor(memPct, 70, 88)}" />
 
-    <text x="496" y="75" fill="var(--text-2)" font-family="var(--mono)" font-size="9">RAM ${memPct.toFixed(0)}%</text>
-    <rect x="556" y="68" width="142" height="7" fill="var(--gauge-track)" />
-    <rect x="556" y="68" width="${(1.42 * memPct).toFixed(1)}" height="7" fill="${pctColor(memPct, 70, 88)}" />
-
-    <!-- Embedded sing-box box -->
-    <rect x="496" y="84" width="204" height="42" fill="var(--well-2)" stroke="${xrayUp ? 'var(--blue)' : 'var(--red)'}" stroke-width="1" />
-    <text x="504" y="99" fill="${xrayUp ? 'var(--blue)' : 'var(--red)'}" font-family="var(--mono)" font-size="9.5" font-weight="700">SING-BOX :443 · ${xrayUp ? 'ACTIVE' : 'DOWN'}</text>
-    <text x="692" y="99" text-anchor="end" fill="var(--text-3)" font-family="var(--mono)" font-size="8.5">${x.restarts != null ? x.restarts + ' rst' : '—'}</text>
-    <text x="504" y="116" fill="var(--text-2)" font-family="var(--mono)" font-size="9">${conns} conns (v4:${conns4} v6:${conns6}) · DNS err:${x.dns_errs_1h != null ? x.dns_errs_1h : 0}</text>
+    <rect x="496" y="69" width="204" height="41" fill="var(--well-2)" stroke="${xrayUp ? 'var(--blue)' : 'var(--red)'}" stroke-width="1" />
+    <text x="504" y="83" fill="${xrayUp ? 'var(--blue)' : 'var(--red)'}" font-family="var(--mono)" font-size="9.5" font-weight="700">SING-BOX :443 · ${xrayUp ? 'ACTIVE' : 'DOWN'}</text>
+    <text x="692" y="83" text-anchor="end" fill="var(--text-3)" font-family="var(--mono)" font-size="8.5">${x.restarts != null ? x.restarts + ' rst' : '—'}</text>
+    <text x="504" y="100" fill="var(--text-2)" font-family="var(--mono)" font-size="9">${conns} conns (v4:${conns4} v6:${conns6}) · DNS err:${x.dns_errs_1h != null ? x.dns_errs_1h : 0}</text>
 
     <!-- Link VPS -> Foreign Egress -->
-    <line x1="710" y1="78" x2="758" y2="78" stroke="${linkFgnClr}" stroke-width="2" class="${proxyActive ? 'flow-anim' : ''}" />
-    <polygon points="752,74 760,78 752,82" fill="${linkFgnClr}" />
+    <line x1="710" y1="64" x2="758" y2="64" stroke="${linkFgnClr}" stroke-width="2" class="${proxyActive ? 'flow-anim' : ''}" />
+    <polygon points="752,60 760,64 752,68" fill="${linkFgnClr}" />
 
     <!-- 4. Foreign Egress Probe -->
-    <rect x="762" y="38" width="146" height="82" fill="var(--svg-shadow)" />
-    <rect x="760" y="36" width="146" height="82" fill="var(--well)" stroke="var(--frame)" stroke-width="1.2" />
-    <rect x="760" y="36" width="146" height="20" fill="${linkFgnClr === '#0d8a55' ? '#134e35' : '#5c1919'}" />
-    <circle cx="771" cy="46" r="3" fill="${linkFgnClr === '#0d8a55' ? '#34d399' : '#f87171'}" />
-    <text x="780" y="49.5" fill="#f4f5f7" font-family="var(--sans)" font-size="9.5" font-weight="700">FOREIGN EGRESS</text>
-    <text x="770" y="74" fill="${h4 && h4.ok ? 'var(--green)' : 'var(--red)'}" font-family="var(--mono)" font-size="10" font-weight="700">v4  ${esc(f4Str)}</text>
-    <text x="770" y="91" fill="${h6 && h6.ok ? 'var(--green)' : 'var(--red)'}" font-family="var(--mono)" font-size="10" font-weight="700">v6  ${esc(f6Str)}</text>
-    <text x="770" y="108" fill="var(--text-3)" font-family="var(--mono)" font-size="8.5">${rc.health_age_s != null ? 'probed ' + Math.round(rc.health_age_s) + 's ago' : 'fancyss probe'}</text>
+    <rect x="762" y="25" width="146" height="80" fill="var(--svg-shadow)" />
+    <rect x="760" y="23" width="146" height="80" fill="var(--well)" stroke="var(--frame)" stroke-width="1.2" />
+    <rect x="760" y="23" width="146" height="19" fill="${linkFgnClr === '#0d8a55' ? '#134e35' : '#5c1919'}" />
+    <circle cx="771" cy="32.5" r="3" fill="${linkFgnClr === '#0d8a55' ? '#34d399' : '#f87171'}" />
+    <text x="780" y="36" fill="#f4f5f7" font-family="var(--sans)" font-size="9.5" font-weight="700">FOREIGN EGRESS</text>
+    <text x="770" y="60" fill="${h4 && h4.ok ? 'var(--green)' : 'var(--red)'}" font-family="var(--mono)" font-size="10" font-weight="700">v4  ${esc(f4Str)}</text>
+    <text x="770" y="76" fill="${h6 && h6.ok ? 'var(--green)' : 'var(--red)'}" font-family="var(--mono)" font-size="10" font-weight="700">v6  ${esc(f6Str)}</text>
+    <text x="770" y="93" fill="var(--text-3)" font-family="var(--mono)" font-size="8.5">${rc.health_age_s != null ? 'probed ' + Math.round(rc.health_age_s) + 's ago' : 'fancyss probe'}</text>
   `;
 }
 
 function renderVpsVitals(d) {
-  const v = d.vps || {}, x = v.xray || {}, mem = v.memory || {}, disk = v.disk || {}, net = v.net || {};
+  const v = d.vps || {}, x = v.xray || {}, mem = v.memory || {}, disk = v.disk || {}, net = v.net || {}, bw = d.bandwidth || {};
   const load = v.load || [null, null, null];
   const nproc = v.nproc || 1;
   const cpuPct = v.cpu_pct != null ? v.cpu_pct : null;
@@ -3303,10 +3506,13 @@ function renderVpsVitals(d) {
   const xrayPct = (x.rss_kb != null && mem.total_kb) ? Math.min(100, x.rss_kb / mem.total_kb * 100) : 0;
   const sysMemPct = memPct != null ? Math.max(0, memPct - xrayPct) : 0;
   const diskPct = disk.used_pct != null ? Number(disk.used_pct) : ((disk.used_b != null && disk.size_b) ? disk.used_b / disk.size_b * 100 : null);
-  const swapPct = (mem.swap_used_kb != null && mem.swap_total_kb) ? Math.min(100, mem.swap_used_kb / mem.swap_total_kb * 100) : 0;
+
+  const txGb = (net.tx_bytes || 0) / 1e9;
+  const totalAllowGb = Number(bw.plan_gb || 0) + Number(bw.pool_gb || 0);
+  const quotaPct = totalAllowGb > 0 ? Math.min(100, (txGb / totalAllowGb) * 100) : 0;
 
   const rxBps = net.rx_bps || 0, txBps = net.tx_bps || 0;
-  const maxRate = Math.max(125000, rxBps, txBps); // floor 1 Mbps for visual scale
+  const maxRate = Math.max(125000, rxBps, txBps);
   const txBar = Math.min(100, (txBps / maxRate) * 100);
   const rxBar = Math.min(100, (rxBps / maxRate) * 100);
 
@@ -3315,69 +3521,54 @@ function renderVpsVitals(d) {
   const connsV4Share = conns > 0 ? (conns4 / conns * 100) : 0;
 
   const swapEl = document.getElementById('vps-uptime-sub');
-  if (swapEl) swapEl.textContent = `up ${fmtUptime(v.uptime_s)} · sing-box ${fmtUptime(x.uptime_s)} · ${(v.kernel || '').split('-')[0] || 'Linux'}`;
+  if (swapEl) swapEl.textContent = `up ${fmtUptime(v.uptime_s)} · sing-box ${fmtUptime(x.uptime_s)}`;
 
   document.getElementById('vps-vitals-grid').innerHTML = `
-    <div class="well gauge-card">
-      <div class="gauge-title">CPU Usage</div>
-      ${renderArcGauge(cpuPct, cpuPct != null ? cpuPct.toFixed(1) + '%' : '—', pctColor(cpuPct, 65, 85), { unit: nproc + ' vCPU' })}
-      <div class="gauge-sub">sing-box ${x.cpu_pct != null ? x.cpu_pct.toFixed(1) + '%' : '—'}</div>
-      <div class="gauge-foot">load1 ${load[0] != null ? load[0].toFixed(2) : '—'}</div>
-    </div>
-    <div class="well gauge-card">
-      <div class="gauge-title">Memory</div>
-      ${renderArcGauge(memPct, memPct != null ? memPct.toFixed(0) + '%' : '—', 'var(--blue)', {
-        unit: fmtKbMb(mem.used_kb),
-        segments: [
-          { pct: xrayPct, color: 'var(--teal)' },
-          { pct: sysMemPct, color: 'var(--blue)' },
-        ]
-      })}
-      <div class="gauge-sub">${fmtKbMb(mem.avail_kb)} free · ${fmtKbMb(mem.total_kb)}</div>
-      <div class="gauge-foot" style="white-space:nowrap;"><span style="color:var(--teal);">■</span> sing-box ${x.rss_kb != null ? (x.rss_kb / 1024).toFixed(0) + 'M' : '—'} · swap ${mem.swap_used_kb != null ? (mem.swap_used_kb / 1024).toFixed(0) + 'M' : '—'}</div>
-    </div>
-    <div class="well gauge-card">
-      <div class="gauge-title">Disk /</div>
-      ${renderArcGauge(diskPct, diskPct != null ? diskPct.toFixed(0) + '%' : '—', pctColor(diskPct, 75, 90), { unit: fmtBytes(disk.used_b) })}
-      <div class="gauge-sub" style="white-space:nowrap;">${disk.size_b != null ? (disk.size_b / 1e9).toFixed(1) + ' GB' : '—'} · inodes ${disk.inodes_pct != null ? Number(disk.inodes_pct).toFixed(0) + '%' : '—'}</div>
-      <div class="gauge-foot" style="white-space:nowrap;">R ${fmtByteRate(disk.read_bps)} · W ${fmtByteRate(disk.write_bps)}</div>
+    <div class="vps-mini-gauges" style="margin-bottom:7px;">
+      <div class="well gauge-card">
+        <div class="gauge-title">CPU</div>
+        ${renderArcGauge(cpuPct, cpuPct != null ? cpuPct.toFixed(1) + '%' : '—', pctColor(cpuPct, 65, 85), { unit: nproc + ' vCPU' })}
+        <div class="gauge-foot">proxy ${x.cpu_pct != null ? x.cpu_pct.toFixed(1) + '%' : '—'} · ld ${load[0] != null ? load[0].toFixed(2) : '—'}</div>
+      </div>
+      <div class="well gauge-card">
+        <div class="gauge-title">Memory</div>
+        ${renderArcGauge(memPct, memPct != null ? memPct.toFixed(0) + '%' : '—', 'var(--blue)', {
+          unit: fmtKbMb(mem.used_kb),
+          segments: [
+            { pct: xrayPct, color: 'var(--teal)' },
+            { pct: sysMemPct, color: 'var(--blue)' },
+          ]
+        })}
+        <div class="gauge-foot"><span style="color:var(--teal);">■</span> proxy ${x.rss_kb != null ? (x.rss_kb / 1024).toFixed(0) + 'M' : '—'} / ${fmtKbMb(mem.total_kb)}</div>
+      </div>
+      <div class="well gauge-card">
+        <div class="gauge-title">Quota Out</div>
+        ${renderArcGauge(quotaPct, quotaPct.toFixed(1) + '%', pctColor(quotaPct, 75, 90), { unit: txGb.toFixed(0) + ' GB' })}
+        <div class="gauge-foot">of ${totalAllowGb || '—'} GB · disk ${diskPct != null ? diskPct.toFixed(0) + '%' : '—'}</div>
+      </div>
     </div>
     <div class="well vitals-net-card">
-      <div class="dir-row">
-        <div class="dir-head"><span class="dir-k">TX Outbound (${esc(net.iface || 'nic')})</span><span class="dir-v" style="color:var(--green);">${fmtRate(net.tx_bps)}</span></div>
-        <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(net.tx_bps > 0 ? 2 : 0, txBar).toFixed(1)}%;background:var(--green);"></div></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div class="dir-row">
+          <div class="dir-head"><span class="dir-k">TX Out</span><span class="dir-v" style="color:var(--green);">${fmtRate(net.tx_bps)}</span></div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(net.tx_bps > 0 ? 2 : 0, txBar).toFixed(1)}%;background:var(--green);"></div></div>
+        </div>
+        <div class="dir-row">
+          <div class="dir-head"><span class="dir-k">RX In</span><span class="dir-v" style="color:var(--blue);">${fmtRate(net.rx_bps)}</span></div>
+          <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(net.rx_bps > 0 ? 2 : 0, rxBar).toFixed(1)}%;background:var(--blue);"></div></div>
+        </div>
       </div>
       <div class="dir-row">
-        <div class="dir-head"><span class="dir-k">RX Inbound</span><span class="dir-v" style="color:var(--blue);">${fmtRate(net.rx_bps)}</span></div>
-        <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(net.rx_bps > 0 ? 2 : 0, rxBar).toFixed(1)}%;background:var(--blue);"></div></div>
-      </div>
-      <div class="dir-row" style="margin-top:2px;">
         <div class="dir-head"><span class="dir-k">sing-box :443 Conns</span><span class="dir-v">${conns} <span class="subtle">(${conns4} v4 · ${conns6} v6)</span></span></div>
-        <div class="stacked-bar" style="height:9px;">
+        <div class="stacked-bar" style="height:8px;">
           <div class="stacked-seg" style="width:${connsV4Share.toFixed(1)}%;background:var(--green);" title="IPv4 ${conns4}"></div>
           <div class="stacked-seg" style="width:${connsV6Share.toFixed(1)}%;background:var(--blue);" title="IPv6 ${conns6}"></div>
         </div>
-        <div class="subtle mono" style="display:flex;justify-content:space-between;margin-top:1px;">
+        <div class="subtle mono" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:1px;">
           <span>DNS err/1h: <strong style="color:${(x.dns_errs_1h || 0) > 0 ? 'var(--red)' : 'var(--green)'};">${x.dns_errs_1h != null ? x.dns_errs_1h : 0}</strong></span>
           <span>pkt drop: ${(net.rx_drops || 0) + (net.tx_drops || 0)}</span>
         </div>
       </div>
-    </div>
-  `;
-
-  const mkLoadPill = (lbl, val) => {
-    const pct = val != null ? Math.min(100, (val / nproc) * 100) : 0;
-    return `<span class="load-pill"><span>${lbl}</span><strong style="color:var(--text);">${val != null ? val.toFixed(2) : '—'}</strong><span class="mini-track"><i class="mini-fill" style="width:${pct.toFixed(0)}%;background:${pctColor(pct, 70, 100)};"></i></span></span>`;
-  };
-  document.getElementById('vps-load-strip').innerHTML = `
-    <div class="load-bars">
-      <span class="section-label" style="margin:0;">Load Avg</span>
-      ${mkLoadPill('1m', load[0])}
-      ${mkLoadPill('5m', load[1])}
-      ${mkLoadPill('15m', load[2])}
-    </div>
-    <div class="subtle mono">
-      rx ${fmtBytes(net.rx_bytes)} · tx ${fmtBytes(net.tx_bytes)} · err ${(net.rx_errs || 0) + (net.tx_errs || 0)}
     </div>
   `;
 }
@@ -3501,20 +3692,17 @@ function renderRouter(d) {
 function renderBilling(d) {
   const c = d.cost || {}, v = d.vps || {}, net = v.net || {}, bw = d.bandwidth || {};
   const body = document.getElementById('billing-body');
+  if (!body) return;
   const accrued = c.accrued_usd;
   const monthly = c.monthly_usd || 0;
   const capPct = (accrued != null && monthly) ? Math.min(100, accrued / monthly * 100) : 0;
-  const created = c.created_ts ? fmtTime(c.created_ts) : '—';
   const capHours = c.month_hours_cap || 672;
-  const rateSub = c.hourly_usd != null ? `$${Number(c.hourly_usd).toFixed(5)}/h · ${capHours}h cap` : '—';
 
   const txBytes = net.tx_bytes || 0, rxBytes = net.rx_bytes || 0;
-  const txGb = txBytes / 1e9, rxGb = rxBytes / 1e9;
+  const txGb = txBytes / 1e9;
   const planGb = Number(bw.plan_gb || 0);
   const poolGb = Number(bw.pool_gb || 0);
   const totalAllowGb = planGb + poolGb;
-  const allowPct = totalAllowGb > 0 ? Math.min(100, (txGb / totalAllowGb) * 100) : 0;
-  const planMarkerPct = totalAllowGb > 0 ? (planGb / totalAllowGb * 100) : 0;
   const totalTraffic = Math.max(1, txBytes + rxBytes);
   const txRatio = txBytes / totalTraffic * 100;
   const rxRatio = rxBytes / totalTraffic * 100;
@@ -3522,50 +3710,56 @@ function renderBilling(d) {
     ? (txGb - totalAllowGb) * Number(bw.overage_usd_per_gb) : 0;
 
   body.innerHTML = `
-    <div class="metrics-row three" style="margin-bottom:10px;">
-      ${vpsMetric('Cycle Est.', fmtUsd(accrued), c.elapsed_hours != null ? Number(c.elapsed_hours).toFixed(1) + 'h elapsed' : '—', 'blue')}
-      ${vpsMetric('Plan Rate', monthly ? '$' + Number(monthly).toFixed(2) + '/mo' : '—', rateSub)}
-      ${vpsMetric('Overage', overageEst > 0 ? fmtUsd(overageEst) : '$0.00', bw.overage_usd_per_gb != null ? '$' + bw.overage_usd_per_gb + '/GB past cap' : 'none', overageEst > 0 ? 'hot' : 'green')}
-    </div>
-
-    <div class="well" style="padding:9px 10px;margin-bottom:9px;">
-      <div class="bar-header"><span>Billing cap progress</span><span class="mono">${fmtUsd(accrued)} / ${monthly ? '$' + Number(monthly).toFixed(2) : '—'} (${capPct.toFixed(1)}%)</span></div>
-      <div class="bullet-track">
-        <div class="bullet-fill" style="width:${capPct.toFixed(1)}%;"></div>
+    <div class="well billing-meters">
+      <div class="billing-meter-row">
+        <div class="bar-header">
+          <span>Plan Cost (${monthly ? '$' + Number(monthly).toFixed(2) + '/mo' : '—'})</span>
+          <span class="mono" style="color:var(--blue);font-weight:700;">${fmtUsd(accrued)} <span class="subtle">(${capPct.toFixed(0)}% · ${overageEst > 0 ? fmtUsd(overageEst) + ' over' : '$0 overage'})</span></span>
+        </div>
+        <div class="bullet-track" style="height:10px;">
+          <div class="bullet-fill" style="width:${capPct.toFixed(1)}%;"></div>
+        </div>
+        <div class="bar-foot"><span>${c.elapsed_hours != null ? Number(c.elapsed_hours).toFixed(0) + 'h elapsed' : '—'}</span><span>${c.elapsed_hours != null ? Math.max(0, capHours - Number(c.elapsed_hours)).toFixed(0) + 'h left in ' + capHours + 'h cap' : '—'}</span></div>
       </div>
-      <div class="bar-foot"><span>created ${esc(created)}</span><span>${c.elapsed_hours != null ? Math.max(0, capHours - Number(c.elapsed_hours)).toFixed(0) + 'h left in cap' : '—'}</span></div>
-    </div>
 
-    <div class="well" style="padding:9px 10px;margin-bottom:8px;">
-      <div class="bar-header"><span>Outbound vs allowance</span><span class="mono">${txGb.toFixed(1)} / ${totalAllowGb || '—'} GB (${allowPct.toFixed(1)}%)</span></div>
-      <div class="bullet-track">
-        <div class="bullet-fill" style="width:${Math.max(txGb > 0 ? 1 : 0, allowPct).toFixed(1)}%;background:var(--purple);"></div>
-        ${planGb > 0 && poolGb > 0 ? `<div class="bullet-marker" style="left:${planMarkerPct.toFixed(1)}%;" title="Plan limit ${planGb} GB (before ${poolGb} GB account pool)"></div>` : ''}
+      <div class="billing-meter-row">
+        <div class="bar-header">
+          <span>Traffic Split (since boot)</span>
+          <span class="mono">TX ${fmtBytes(txBytes)} · RX ${fmtBytes(rxBytes)}</span>
+        </div>
+        <div class="stacked-bar" style="height:9px;">
+          <div class="stacked-seg" style="width:${txRatio.toFixed(1)}%;background:var(--green);" title="TX outbound ${txRatio.toFixed(0)}% (billed)"></div>
+          <div class="stacked-seg" style="width:${rxRatio.toFixed(1)}%;background:var(--blue);" title="RX inbound ${rxRatio.toFixed(0)}% (free)"></div>
+        </div>
+        <div class="bar-foot"><span><span style="color:var(--green);">■</span> TX billed (plan ${planGb}G + pool ${poolGb}G)</span><span><span style="color:var(--blue);">■</span> RX free</span></div>
       </div>
-      <div class="bar-foot"><span>plan ${planGb} GB + pool ${poolGb} GB</span><span style="color:var(--amber);">▲ plan mark</span></div>
     </div>
-
-    <div class="well" style="padding:8px 10px;">
-      <div class="bar-header"><span>TX / RX split (since boot)</span><span class="mono">TX ${fmtBytes(txBytes)} · RX ${fmtBytes(rxBytes)}</span></div>
-      <div class="stacked-bar" style="height:10px;">
-        <div class="stacked-seg" style="width:${txRatio.toFixed(1)}%;background:var(--green);" title="TX outbound ${txRatio.toFixed(0)}%"></div>
-        <div class="stacked-seg" style="width:${rxRatio.toFixed(1)}%;background:var(--blue);" title="RX inbound ${rxRatio.toFixed(0)}% (free)"></div>
-      </div>
-      <div class="bar-foot"><span><span style="color:var(--green);">■</span> TX outbound (billed)</span><span><span style="color:var(--blue);">■</span> RX inbound (free)</span></div>
-    </div>
-    <div class="subtle" style="margin-top:6px;">Interface counters reset on VPS reboot. Charge is accrued hours × (monthly ÷ ${capHours}h).</div>
   `;
 }
 
 function renderSecurity(d) {
   const v = d.vps || {}, sec = v.security || {}, ssh = sec.ssh || {}, f2b = sec.fail2ban || {};
   const f2bBadge = document.getElementById('sec-f2b-badge');
-  f2bBadge.className = 'tb-badge ' + (f2b.active ? 'online' : 'offline');
-  f2bBadge.textContent = f2b.active ? 'FAIL2BAN ACTIVE' : 'FAIL2BAN DOWN';
+  if (f2bBadge) {
+    f2bBadge.className = 'tb-badge ' + (f2b.active ? 'online' : 'offline');
+    f2bBadge.textContent = f2b.active ? 'FAIL2BAN ACTIVE' : 'FAIL2BAN DOWN';
+  }
   const banBadge = document.getElementById('sec-ban-badge');
   const bannedNow = f2b.currently_banned != null ? Number(f2b.currently_banned) : 0;
-  banBadge.className = 'tb-badge ' + (bannedNow > 0 ? 'offline' : 'llm-live');
-  banBadge.textContent = 'BANNED NOW · ' + bannedNow;
+  if (banBadge) {
+    banBadge.className = 'tb-badge ' + (bannedNow > 0 ? 'offline' : 'llm-live');
+    banBadge.textContent = 'BANNED NOW · ' + bannedNow;
+  }
+
+  const sumEl = document.getElementById('vps-sec-summary');
+  if (sumEl) {
+    sumEl.innerHTML = `
+      <span class="pill ${f2b.active ? 'ok' : 'bad'}">${f2b.active ? 'FAIL2BAN ACTIVE' : 'FAIL2BAN DOWN'}</span>
+      <span><strong>${ssh.events_24h != null ? ssh.events_24h : 0}</strong> SSH events/24h (${ssh.ips_24h != null ? ssh.ips_24h : 0} IPs)</span>
+      <span class="subtle">·</span>
+      <span>Banned now: <strong style="color:${bannedNow > 0 ? 'var(--red)' : 'var(--green)'};">${bannedNow}</strong> (total ${f2b.total_banned != null ? f2b.total_banned : 0})</span>
+    `;
+  }
 
   const topIps = ssh.top_ips || [];
   const top = topIps[0] || null;
@@ -3576,10 +3770,10 @@ function renderSecurity(d) {
     vpsMetric('Top Scanner', top ? maskIpText(top.ip) : 'None', top ? `${top.events} events · ${(top.users || []).slice(0, 2).join(', ') || 'no user'}` : 'no scanner events'),
   ].join('');
 
-  // Left: Top SSH Sources horizontal bar chart
+  // Left: Top SSH Sources horizontal bar chart (top 5 for balanced 3 columns)
   const bannedSet = new Set(f2b.banned_ips || []);
   const maxIpEv = Math.max(1, ...topIps.map(i => i.events || 0));
-  const ipBars = topIps.slice(0, 7).map(item => {
+  const ipBars = topIps.slice(0, 5).map(item => {
     const w = Math.max(2, (item.events / maxIpEv) * 100);
     const isBan = bannedSet.has(item.ip);
     const users = (item.users || []).slice(0, 3).join(', ');
@@ -4192,6 +4386,7 @@ async function triggerPoll() {
 
 // --- Initial Boot (fetch both scope summaries so both tab dots are accurate!) ---
 applyPrivacyUI();
+applyDrawerStates();
 switchScope(currentScope, true);
 loadOverview(true);
 loadVpsSummary();
