@@ -400,6 +400,8 @@ FITQ_OUT_DIR = str(FITQ_CFG.get("out_dir", "~/fitq_workspace/out/dsv41_run"))
 FITQ_BACKUP_MATCH = str(FITQ_CFG.get("backup_match", "fitq2-"))
 FITQ_LEAD_HOST = str(FITQ_CFG.get("lead_hostname") or (NODES[0].get("hostname") if len(NODES) > 0 else "spark-01"))
 FITQ_WORKER_HOST = str(FITQ_CFG.get("worker_hostname") or (NODES[1].get("hostname") if len(NODES) > 1 else "spark-02"))
+# Raw BF16 model size (bytes) used to estimate TeacherCache streaming progress from /proc/<pid>/io read_bytes
+FITQ_RAW_MODEL_BYTES = int(FITQ_CFG.get("raw_model_bytes") or int(475.2 * (1024 ** 3)))
 
 FITQ_PROC_PY = r"""
 import json, os, re, subprocess
@@ -428,7 +430,7 @@ try:
             s = line.strip()
             if not s:
                 continue
-            if not any(k in s for k in ("fitq.budget.", "fitq.convert.", "fitq.text.", "fitq verify", "fitq eval")):
+            if not any(k in s for k in ("fitq.budget.", "fitq.convert.", "fitq.text.", "fitq verify", "fitq eval", "fitq heal", "fitq.heal")):
                 if not ("rsync" in s and ("__FITQ_RUN_NAME__" in s or "__FITQ_BACKUP_MATCH__" in s)):
                     continue
             if "grep" in s or "python3 -c" in s:
@@ -441,20 +443,53 @@ try:
             mod = "fitq"
             for m in ("fitq.budget.fisher_sens", "fitq.budget.automap", "fitq.budget.fisher_hout",
                       "fitq.text.personal_blend", "fitq.text.ingest", "fitq.convert.driver",
-                      "fitq verify", "fitq eval"):
+                      "fitq verify", "fitq eval", "fitq heal", "fitq.heal.cli"):
                 if m in cmd:
-                    mod = m
+                    mod = "fitq heal" if m == "fitq.heal.cli" else m
                     break
             if mod == "fitq" and "rsync" in cmd:
                 mod = "rsync_backup"
             shard_idx = None
             num_shards = None
             shard_spec = None
+            heal_cfg = None
             ms_sh = re.search(r"--shard(?:=|\s+)(\d+)/(\d+)", cmd) if "fitq eval" in cmd else None
             if ms_sh:
                 shard_idx = int(ms_sh.group(1))
                 num_shards = int(ms_sh.group(2))
                 shard_spec = f"{shard_idx}/{num_shards}"
+            if mod == "fitq heal":
+                m_rk = re.search(r"--rank(?:=|\s+)(\d+)", cmd)
+                m_ws = re.search(r"--world-size(?:=|\s+)(\d+)", cmd)
+                if m_ws:
+                    num_shards = int(m_ws.group(1))
+                if m_rk:
+                    shard_idx = int(m_rk.group(1))
+                if shard_idx is not None and num_shards is not None:
+                    shard_spec = f"{shard_idx}/{num_shards}"
+                def _ci(pat):
+                    mm = re.search(pat, cmd)
+                    return int(mm.group(1)) if mm else None
+                def _cf(pat):
+                    mm = re.search(pat, cmd)
+                    return float(mm.group(1)) if mm else None
+                def _cs(pat):
+                    mm = re.search(pat, cmd)
+                    return mm.group(1) if mm else None
+                heal_cfg = {
+                    "steps": _ci(r"--steps(?:=|\s+)(\d+)"),
+                    "batch_rows": _ci(r"--batch-rows(?:=|\s+)(\d+)"),
+                    "eval_every": _ci(r"--eval-every(?:=|\s+)(\d+)"),
+                    "micro_bs": _ci(r"--micro-bs(?:=|\s+)(\d+)"),
+                    "eval_bs": _ci(r"--eval-bs(?:=|\s+)(\d+)"),
+                    "logit_chunk": _ci(r"--logit-chunk(?:=|\s+)(\d+)"),
+                    "guard_rows": _ci(r"--guard-rows(?:=|\s+)(\d+)"),
+                    "guard_max_regress_pct": _cf(r"--guard-max-regress-pct(?:=|\s+)([\d.]+)"),
+                    "weight_mode": _cs(r"--weight-mode(?:=|\s+)(\S+)"),
+                    "master_addr": _cs(r"--master-addr(?:=|\s+)(\S+)"),
+                    "master_port": _ci(r"--master-port(?:=|\s+)(\d+)"),
+                    "in_place": "--in-place" in cmd,
+                }
             role = "worker" if ("--worker" in cmd or (shard_idx is not None and shard_idx > 0)) else (
                 "lead" if ("--expert-workers" in cmd or (shard_idx == 0 and num_shards)) else "standalone"
             )
@@ -468,6 +503,7 @@ try:
                 "shard_idx": shard_idx,
                 "num_shards": num_shards,
                 "shard_spec": shard_spec,
+                "heal_cfg": heal_cfg,
                 "vm_rss_kb": None,
                 "vm_hwm_kb": None,
                 "vm_swap_kb": None,
@@ -485,7 +521,7 @@ try:
                             info["vm_swap_kb"] = int(sl.split()[1])
             except Exception:
                 pass
-            if mod in ("fitq eval", "fitq verify", "rsync_backup"):
+            if mod in ("fitq eval", "fitq verify", "fitq heal", "rsync_backup"):
                 try:
                     io_map = {}
                     with open(f"/proc/{pid}/io", "r") as iof:
@@ -499,7 +535,7 @@ try:
                         info["io"] = io_map
                 except Exception:
                     pass
-                if mod == "fitq eval":
+                if mod in ("fitq eval", "fitq heal"):
                     try:
                         s_nums = set()
                         for fd in os.listdir(f"/proc/{pid}/fd"):
@@ -1777,6 +1813,304 @@ for pattern in (
                 "tokens_evaluated": sm.get("tokens_evaluated"),
             })
 
+# Phase 4b: +0 B FP32 s_row healing (read-only; NEVER reads .pt/.safetensors contents)
+def parse_heal_log(log_path):
+    res = {
+        "exists": False, "size": 0, "mtime": 0,
+        "start_iso": None, "start_ts": None, "host": None, "rank": None, "world_size": None,
+        "end_iso": None, "end_rc": None,
+        "rollback": None,
+        "listening": None, "connected": False, "peer_addr": None,
+        "teacher_cache_reused": False, "teacher_cache_invalidated": False,
+        "teacher_cache_progress": None, "teacher_cache_events": [],
+        "plan": None, "layer_sync": None,
+        "b0": None,
+        "early_steps": [], "eval_trace": [],
+        "last_step": None, "steps_total": None,
+        "early_stopped": None,
+        "patch": None, "done": None,
+        "error": None,
+        "tail": [],
+    }
+    if not os.path.isfile(log_path):
+        return res
+    try:
+        st = os.stat(log_path)
+        res["exists"] = True
+        res["size"] = st.st_size
+        res["mtime"] = int(st.st_mtime)
+        if st.st_size > 524288:
+            with open(log_path, "rb") as f:
+                f.seek(st.st_size - 524288)
+                txt = f.read().decode("utf-8", errors="replace")
+        else:
+            with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+                txt = f.read()
+        lines = txt.splitlines()
+    except Exception:
+        return res
+
+    res["tail"] = [ln[:260] for ln in lines[-40:]]
+    re_start = re.compile(r"^\[start\]\s+(\S+)(?:.*?host=(\S+))?(?:.*?rank=(\d+)/(\d+))?")
+    re_end = re.compile(r"^\[end\]\s+(\S+)\s+rc=(-?\d+)")
+    re_rb = re.compile(r"\[fitq heal\]\s+Saved reversible rollback sidecar:\s+(\S+)\s+\((\d+)\s+tensors,\s+([\d.]+)\s+MiB\)")
+    re_listen = re.compile(r"\[fitq heal multi-host r(\d+)/(\d+)\]\s+Listening on\s+(\S+)")
+    re_conn_r0 = re.compile(r"\[fitq heal multi-host r(\d+)/(\d+)\]\s+Connected rank\s+(\d+)\s+from\s+(\S+)")
+    re_conn_r1 = re.compile(r"\[fitq heal multi-host r(\d+)/(\d+)\]\s+Connected to master\s+(\S+)")
+    re_tc = re.compile(r"\[TeacherCache\s+([^\]]+)\]\s+L(\d+)\s+\((\d+)/(\d+)\)\s+\((\d+)\s+rows\)\s+elapsed=([\d.]+)s")
+    re_plan = re.compile(
+        r"\[fitq heal[^\]]*\]\s+plan:\s+mode=(\S+)\s+\(free_vram=([\d.]+)/([\d.]+)\s+GiB,\s+"
+        r"host_ram_avail=([\d.]+)\s+GiB,\s+q=([\d.]+)\s+GiB,\s+unified=(\w+)\)\s+->\s+"
+        r"est_vram=([\d.]+)\s+GiB,\s+est_host_ram=([\d.]+)\s+GiB,\s+micro_bs=(\d+),\s+"
+        r"ckpt=(\d+)/(\d+)L,\s+eval_bs=(\d+),\s+logit_chunk=(\d+)"
+    )
+    re_sync = re.compile(r"\[fitq heal[^\]]*\]\s+stream layer_sync:\s+train=(\w+)\s+val=(\w+)\s+guard=(\w+)")
+    re_b0 = re.compile(r"\[fitq heal[^\]]*\]\s+B0\s+val_kl=([\d.]+)\s+macro=([\d.]+)\s+top1=([\d.]+)%\s+\(([\d.]+)s")
+    re_early = re.compile(r"\[fitq heal s=(\d+)/(\d+)\]\s+train_fwd_kl=([\d.]+)\s+step_s=([\d.]+)s")
+    re_eval = re.compile(
+        r"\[fitq heal s=(\d+)/(\d+)\]\s+lr=([\deE.+-]+)\s+val_kl=([\d.]+)\s+\(([+-]?[\d.]+)%,\s+macro\s+([+-]?[\d.]+)%\)"
+        r"(?:\s+guard=([\d.]+)\s+\(([+-]?[\d.]+)%,\s+(OK|REJECT)\))?\s+rms_d=([\d.]+)\s+avg_step=([\d.]+)s\s+t=([\d.]+)s"
+    )
+    re_estop = re.compile(r"\[fitq heal\]\s+Early stop at step\s+(\d+)\s+\(best_step=(\d+),\s+best_val_kl=([\d.]+)\)")
+    re_patch = re.compile(
+        r"\[fitq heal[^\]]*\]\s+Patched \+0 B FP32 s_row\s+\((\d+)\s+tensors,\s+sharded=(\w+),\s+verify_errors=(\d+)\)\s+->\s+(\S+)\s+\(([\d.]+)s\)"
+    )
+    re_done = re.compile(
+        r"\[fitq heal DONE\]\s+val_kl:\s+([\d.]+)\s+->\s+([\d.]+)\s+\(([+-]?[\d.]+)%,\s+best_step=(\d+),\s+alpha=([\d.]+)\)\s+\|\s+"
+        r"(\d+)\s+GPU\(s\),\s+([\d.]+)s/step,\s+train=([\d.]+)s,\s+total=([\d.]+)s,\s+peak_vram=([\d.]+)\s+GiB"
+    )
+
+    for ln in lines:
+        m = re_start.search(ln)
+        if m:
+            res["start_iso"] = m.group(1)
+            res["start_ts"] = parse_iso_ts(m.group(1))
+            if m.group(2):
+                res["host"] = m.group(2)
+            if m.group(3):
+                res["rank"] = int(m.group(3))
+            if m.group(4):
+                res["world_size"] = int(m.group(4))
+            res["end_iso"] = None
+            res["end_rc"] = None
+            res["error"] = None
+            res["early_steps"] = []
+            res["eval_trace"] = []
+            res["early_stopped"] = None
+            res["patch"] = None
+            res["done"] = None
+            continue
+        m = re_end.search(ln)
+        if m:
+            res["end_iso"] = m.group(1)
+            res["end_rc"] = int(m.group(2))
+            continue
+        m = re_rb.search(ln)
+        if m:
+            res["rollback"] = {
+                "path": m.group(1),
+                "tensor_count": int(m.group(2)),
+                "sidecar_mib": float(m.group(3)),
+            }
+            continue
+        m = re_listen.search(ln)
+        if m:
+            res["listening"] = m.group(3)
+            continue
+        m = re_conn_r0.search(ln)
+        if m:
+            res["connected"] = True
+            res["peer_addr"] = m.group(4)
+            continue
+        m = re_conn_r1.search(ln)
+        if m:
+            res["connected"] = True
+            res["peer_addr"] = m.group(3)
+            continue
+        if "[TeacherCache]" in ln:
+            if "Reusing verified cache" in ln:
+                res["teacher_cache_reused"] = True
+            if "Invalidating" in ln or "Rebuilding stale" in ln:
+                res["teacher_cache_invalidated"] = True
+            res["teacher_cache_events"].append(ln.strip()[:220])
+            res["teacher_cache_events"] = res["teacher_cache_events"][-10:]
+            continue
+        m = re_tc.search(ln)
+        if m:
+            res["teacher_cache_progress"] = {
+                "rank_label": m.group(1).strip(),
+                "layer": int(m.group(2)),
+                "cur": int(m.group(3)),
+                "tot": int(m.group(4)),
+                "rows": int(m.group(5)),
+                "elapsed_s": float(m.group(6)),
+            }
+            continue
+        m = re_plan.search(ln)
+        if m:
+            res["plan"] = {
+                "weight_mode": m.group(1),
+                "free_vram_gib": float(m.group(2)),
+                "total_vram_gib": float(m.group(3)),
+                "host_ram_avail_gib": float(m.group(4)),
+                "q_bytes_gib": float(m.group(5)),
+                "unified_memory": m.group(6).lower() == "true",
+                "est_vram_gib": float(m.group(7)),
+                "est_host_ram_gib": float(m.group(8)),
+                "micro_bs": int(m.group(9)),
+                "n_checkpointed_layers": int(m.group(10)),
+                "n_layers": int(m.group(11)),
+                "eval_bs": int(m.group(12)),
+                "logit_chunk": int(m.group(13)),
+            }
+            continue
+        m = re_sync.search(ln)
+        if m:
+            res["layer_sync"] = {
+                "train": m.group(1).lower() == "true",
+                "val": m.group(2).lower() == "true",
+                "guard": m.group(3).lower() == "true",
+            }
+            continue
+        m = re_b0.search(ln)
+        if m:
+            res["b0"] = {
+                "val_kl": float(m.group(1)),
+                "macro_kl": float(m.group(2)),
+                "top1_pct": float(m.group(3)),
+                "elapsed_s": float(m.group(4)),
+            }
+            continue
+        m = re_early.search(ln)
+        if m:
+            st_i = int(m.group(1))
+            tot_i = int(m.group(2))
+            res["last_step"] = st_i
+            res["steps_total"] = tot_i
+            res["early_steps"].append({
+                "step": st_i,
+                "train_fwd_kl": float(m.group(3)),
+                "step_s": float(m.group(4)),
+            })
+            res["early_steps"] = res["early_steps"][-10:]
+            continue
+        m = re_eval.search(ln)
+        if m:
+            st_i = int(m.group(1))
+            tot_i = int(m.group(2))
+            res["last_step"] = st_i
+            res["steps_total"] = tot_i
+            rec = {
+                "step": st_i,
+                "lr": float(m.group(3)),
+                "val_kl": float(m.group(4)),
+                "val_kl_delta_pct": float(m.group(5)),
+                "val_macro_delta_pct": float(m.group(6)),
+                "rms_delta": float(m.group(10)),
+                "avg_step_s": float(m.group(11)),
+                "elapsed_s": float(m.group(12)),
+            }
+            if m.group(7) is not None:
+                rec["guard_val_kl"] = float(m.group(7))
+                rec["guard_val_delta_pct"] = float(m.group(8))
+                rec["guard_ok"] = (m.group(9) == "OK")
+            res["eval_trace"].append(rec)
+            res["eval_trace"] = res["eval_trace"][-60:]
+            continue
+        m = re_estop.search(ln)
+        if m:
+            res["early_stopped"] = {
+                "step": int(m.group(1)),
+                "best_step": int(m.group(2)),
+                "best_val_kl": float(m.group(3)),
+            }
+            continue
+        m = re_patch.search(ln)
+        if m:
+            res["patch"] = {
+                "patched_packed_scales": int(m.group(1)),
+                "sharded": m.group(2).lower() == "true",
+                "verify_errors": int(m.group(3)),
+                "out_path": m.group(4),
+                "elapsed_s": float(m.group(5)),
+            }
+            continue
+        m = re_done.search(ln)
+        if m:
+            res["done"] = {
+                "b0_val_kl": float(m.group(1)),
+                "best_val_kl": float(m.group(2)),
+                "best_val_kl_delta_pct": float(m.group(3)),
+                "best_step": int(m.group(4)),
+                "best_alpha": float(m.group(5)),
+                "n_gpus": int(m.group(6)),
+                "sec_per_step": float(m.group(7)),
+                "train_elapsed_s": float(m.group(8)),
+                "total_elapsed_s": float(m.group(9)),
+                "peak_vram_gib": float(m.group(10)),
+            }
+            continue
+        if "fitq heal: FAILED:" in ln or "RuntimeError:" in ln or "Traceback (most recent call last):" in ln:
+            res["error"] = ln.strip()[:240]
+    return res
+
+heal_dir = os.path.join(WORK, "heal_work")
+heal_work_info = {"exists": False, "files": [], "bytes": 0, "teacher_cache_ready": False, "teacher_cache_meta": None}
+if os.path.isdir(heal_dir):
+    heal_work_info["exists"] = True
+    try:
+        with os.scandir(heal_dir) as it:
+            for e in it:
+                try:
+                    if e.is_file(follow_symlinks=False):
+                        st = e.stat(follow_symlinks=False)
+                        heal_work_info["bytes"] += st.st_size
+                        heal_work_info["files"].append({
+                            "name": e.name,
+                            "bytes": st.st_size,
+                            "mtime": int(st.st_mtime),
+                        })
+                        if e.name.startswith("teacher_cache") and e.name.endswith(".pt"):
+                            heal_work_info["teacher_cache_ready"] = True
+                        if e.name.endswith(".meta.json") and st.st_size <= 65536:
+                            mj = read_json(e.path, max_bytes=65536)
+                            if isinstance(mj, dict) and not mj.get("_truncated"):
+                                heal_work_info["teacher_cache_meta"] = {
+                                    "requested_train_rows": mj.get("requested_train_rows"),
+                                    "requested_val_rows": mj.get("requested_val_rows"),
+                                    "requested_seq_len": mj.get("requested_seq_len"),
+                                    "requested_guard_rows": mj.get("requested_guard_rows"),
+                                    "elapsed_s": mj.get("elapsed_s"),
+                                }
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    heal_work_info["files"].sort(key=lambda x: x["name"])
+
+rb_path = os.path.join(OUT, "pre_heal_rollback.safetensors")
+rb_info = {"exists": False, "bytes": 0, "mtime": 0}
+if os.path.isfile(rb_path):
+    try:
+        st = os.stat(rb_path)
+        rb_info = {"exists": True, "bytes": st.st_size, "mtime": int(st.st_mtime)}
+    except Exception:
+        pass
+
+heal_report_raw = read_json(os.path.join(WORK, "heal_report.json"), max_bytes=400000)
+heal_report = heal_report_raw if (isinstance(heal_report_raw, dict) and not heal_report_raw.get("_truncated")) else None
+heal_info = {
+    "script_msi_exists": os.path.isfile(os.path.join(WORK, "scripts", "run_phase4b_heal_msi.sh")),
+    "script_asus_exists": os.path.isfile(os.path.join(WORK, "scripts", "run_phase4b_heal_asus.sh")),
+    "rollback": rb_info,
+    "heal_work": heal_work_info,
+    "report": heal_report,
+    "msi_log": parse_heal_log(os.path.join(WORK, "logs", "04b_heal_msi.log")),
+    "asus_log": parse_heal_log(os.path.join(WORK, "logs", "04b_heal_asus.log")),
+    "msi_exit": read_exit(os.path.join(WORK, "logs", "04b_heal_msi.exit")),
+    "asus_exit": read_exit(os.path.join(WORK, "logs", "04b_heal_asus.exit")),
+}
+
 payload = {
     "work_dir": WORK,
     "out_dir": OUT,
@@ -1831,6 +2165,7 @@ payload = {
         "asus_exit": read_exit(os.path.join(WORK, "logs", "03_convert_asus.exit")),
     },
     "phase4": out_info,
+    "heal": heal_info,
 }
 print(json.dumps(payload, ensure_ascii=False))
 """
@@ -5547,6 +5882,398 @@ def _enrich_fitq_p4_node(role: str, node_id: str, label: str, session_name: str,
     }
 
 
+def _enrich_fitq_heal_node(role: str, node_id: str, label: str, session_name: str,
+                           rank: int, world_size: int, log: Dict[str, Any], exit_code: Any,
+                           procs_node: Dict[str, Any], host_state: Dict[str, Any],
+                           now_f: float) -> Dict[str, Any]:
+    log = log if isinstance(log, dict) else {}
+    ps_list = (procs_node.get("procs") or []) if isinstance(procs_node, dict) else []
+    tmux_list = (procs_node.get("tmux") or []) if isinstance(procs_node, dict) else []
+    has_tmux = any((t.get("name") or "") == session_name for t in tmux_list)
+    proc = next((p for p in ps_list if p.get("module") == "fitq heal"), None)
+
+    rc = exit_code if exit_code is not None else log.get("end_rc")
+    if proc:
+        status = "running"
+    elif rc == 0 or (rc is None and log.get("done")):
+        status = "done"
+    elif (rc is not None and rc != 0) or log.get("error"):
+        status = "failed"
+    elif log.get("exists"):
+        status = "stopped"
+    else:
+        status = "pending"
+
+    start_ts = log.get("start_ts")
+    end_ts = None
+    if log.get("end_iso"):
+        try:
+            end_ts = int(datetime.datetime.fromisoformat(log["end_iso"]).timestamp())
+        except Exception:
+            end_ts = None
+    if proc and proc.get("elapsed_s") is not None:
+        elapsed_s = int(proc["elapsed_s"])
+    elif start_ts and end_ts:
+        elapsed_s = max(0, end_ts - start_ts)
+    elif start_ts and status == "running":
+        elapsed_s = max(0, int(now_f - start_ts))
+    elif log.get("done") and log["done"].get("total_elapsed_s") is not None:
+        elapsed_s = int(round(float(log["done"]["total_elapsed_s"])))
+    else:
+        elapsed_s = 0
+
+    mem = host_state.get("memory") or {}
+    gpu = host_state.get("gpu") or {}
+    host_info = {
+        "hostname": host_state.get("hostname") or log.get("host"),
+        "online": host_state.get("online"),
+        "avail_gib": round(mem["avail_mib"] / 1024.0, 1) if mem.get("avail_mib") is not None else None,
+        "used_gib": round(mem["used_mib"] / 1024.0, 1) if mem.get("used_mib") is not None else None,
+        "total_gib": round(mem["total_mib"] / 1024.0, 1) if mem.get("total_mib") is not None else None,
+        "swap_gib": round(mem["swap_used_mib"] / 1024.0, 1) if mem.get("swap_used_mib") is not None else None,
+        "gpu_util": gpu.get("util"),
+        "gpu_temp": gpu.get("temp"),
+        "gpu_power": gpu.get("power"),
+        "gpu_clock": gpu.get("clock"),
+    }
+
+    alerts = []
+    if status == "failed":
+        alerts.append({"level": "crit", "msg": f"Heal {label} failed (rc={rc if rc is not None else 'err'})"})
+    elif status == "stopped":
+        alerts.append({"level": "warn", "msg": f"Heal {label} log exists but no active process"})
+    if status == "running":
+        if host_info["swap_gib"] is not None and host_info["swap_gib"] >= 8.0:
+            alerts.append({"level": "crit", "msg": f"Heal {label} high swap: {host_info['swap_gib']} GiB"})
+        elif host_info["swap_gib"] is not None and host_info["swap_gib"] >= 4.0:
+            alerts.append({"level": "warn", "msg": f"Heal {label} swap growing: {host_info['swap_gib']} GiB"})
+        if host_info["avail_gib"] is not None and host_info["avail_gib"] < 6.0:
+            alerts.append({"level": "crit", "msg": f"Heal {label} low RAM avail: {host_info['avail_gib']} GiB"})
+        elif host_info["avail_gib"] is not None and host_info["avail_gib"] < 12.0:
+            alerts.append({"level": "warn", "msg": f"Heal {label} tight RAM avail: {host_info['avail_gib']} GiB"})
+
+    return {
+        "role": role,
+        "node_id": node_id,
+        "label": label,
+        "session_name": session_name,
+        "rank": (proc or {}).get("shard_idx") if (proc or {}).get("shard_idx") is not None else (log.get("rank") if log.get("rank") is not None else rank),
+        "world_size": (proc or {}).get("num_shards") or log.get("world_size") or world_size,
+        "status": status,
+        "has_tmux": has_tmux,
+        "pid": (proc or {}).get("pid"),
+        "cpu_pct": (proc or {}).get("cpu_pct"),
+        "mem_pct": (proc or {}).get("mem_pct"),
+        "vm_rss_kb": (proc or {}).get("vm_rss_kb"),
+        "vm_hwm_kb": (proc or {}).get("vm_hwm_kb"),
+        "vm_swap_kb": (proc or {}).get("vm_swap_kb"),
+        "io": (proc or {}).get("io") or {},
+        "open_shards": (proc or {}).get("open_shards"),
+        "elapsed_s": elapsed_s,
+        "exit_code": rc,
+        "connected": bool(log.get("connected")),
+        "listening": log.get("listening"),
+        "peer_addr": log.get("peer_addr"),
+        "teacher_cache_progress": log.get("teacher_cache_progress"),
+        "error": log.get("error"),
+        "host": host_info,
+        "log_tail": log.get("tail") or [],
+        "log_mtime": log.get("mtime"),
+        "log_size": log.get("size") or 0,
+        "log_exists": bool(log.get("exists")),
+        "heal_cfg": (proc or {}).get("heal_cfg"),
+        "alerts": alerts,
+    }
+
+
+def _enrich_fitq_heal(heal_raw: Dict[str, Any], procs_sp1: Dict[str, Any], procs_sp2: Dict[str, Any],
+                      sp1: Dict[str, Any], sp2: Dict[str, Any], now_f: float) -> Dict[str, Any]:
+    heal_raw = heal_raw if isinstance(heal_raw, dict) else {}
+    msi_log = heal_raw.get("msi_log") or {}
+    asus_log = heal_raw.get("asus_log") or {}
+    msi_exit = heal_raw.get("msi_exit")
+    asus_exit = heal_raw.get("asus_exit")
+    rb_disk = heal_raw.get("rollback") or {}
+    hw = heal_raw.get("heal_work") or {}
+    rep = heal_raw.get("report") if isinstance(heal_raw.get("report"), dict) else None
+
+    node_lead = _enrich_fitq_heal_node(
+        "lead", "sp1", "MSI Spark", "fitq_heal_msi", 0, 2,
+        msi_log, msi_exit, procs_sp1, sp1, now_f,
+    )
+    node_work = _enrich_fitq_heal_node(
+        "worker", "sp2", "ASUS Spark", "fitq_heal_asus", 1, 2,
+        asus_log, asus_exit, procs_sp2, sp2, now_f,
+    )
+    world_size = max(int(node_lead.get("world_size") or 1), int(node_work.get("world_size") or 1))
+    multi_host = bool(
+        world_size >= 2 or asus_log.get("exists") or node_work["status"] != "pending" or node_lead.get("listening")
+    )
+    active_nodes = [node_lead, node_work] if multi_host else [node_lead]
+
+    started = bool(
+        any(n["status"] != "pending" for n in active_nodes)
+        or rb_disk.get("exists")
+        or rep is not None
+        or any(n["has_tmux"] for n in active_nodes)
+    )
+    active = any(n["status"] == "running" for n in active_nodes)
+    failed = any(n["status"] == "failed" for n in active_nodes)
+    done_by_rep = bool(rep and rep.get("ok"))
+    done_by_log = bool(msi_log.get("done") and (msi_exit in (None, 0)) and (not multi_host or asus_exit in (None, 0)))
+    done = bool((done_by_rep or done_by_log) and not active and not failed)
+    stopped = bool(started and not done and not failed and not active)
+    status = "done" if done else ("failed" if failed else ("running" if active else ("stopped" if stopped else "pending")))
+
+    cfg = node_lead.get("heal_cfg") or node_work.get("heal_cfg") or {}
+    steps_total = (
+        (rep or {}).get("steps_run") if done and rep and rep.get("steps_run")
+        else (msi_log.get("steps_total") or cfg.get("steps") or 60)
+    )
+
+    # Combine trace (prefer final report trace, fall back to parsed log eval_trace)
+    trace = (rep.get("trace") if rep and isinstance(rep.get("trace"), list) else None) or (msi_log.get("eval_trace") or [])
+    early_steps = msi_log.get("early_steps") or []
+    last_step = (
+        int(rep["steps_run"]) if (done and rep and rep.get("steps_run") is not None)
+        else (msi_log.get("last_step") if msi_log.get("last_step") is not None else (int(trace[-1]["step"]) if trace else 0))
+    )
+    last_eval = trace[-1] if trace else None
+    last_early = early_steps[-1] if early_steps else None
+
+    b0_val = msi_log.get("b0") or {}
+    b0_val_kl = (rep or {}).get("b0_val_kl") if (rep and rep.get("b0_val_kl") is not None) else b0_val.get("val_kl")
+    b0_guard_kl = (rep or {}).get("guard_b0_kl")
+
+    best_step = (rep or {}).get("best_step")
+    best_val_kl = (rep or {}).get("best_val_kl")
+    best_delta = (rep or {}).get("best_val_kl_delta_pct")
+    best_alpha = (rep or {}).get("best_alpha")
+    best_guard_kl = (rep or {}).get("guard_best_kl")
+    guard_rejected_steps = int((rep or {}).get("guard_rejected_steps") or 0)
+    guard_rejected = bool((rep or {}).get("guard_rejected"))
+    if rep is None and trace:
+        guard_rejected_steps = sum(1 for r in trace if r.get("guard_ok") is False)
+        ok_rows = [r for r in trace if r.get("guard_ok") is not False and r.get("val_kl") is not None]
+        if ok_rows:
+            best_row = min(ok_rows, key=lambda r: float(r["val_kl"]))
+            if b0_val_kl is None or float(best_row["val_kl"]) < float(b0_val_kl) - 1e-6:
+                best_step = best_row.get("step")
+                best_val_kl = best_row.get("val_kl")
+                best_delta = best_row.get("val_kl_delta_pct")
+                best_guard_kl = best_row.get("guard_val_kl")
+
+    if done and not rep and msi_log.get("done"):
+        dl = msi_log["done"]
+        b0_val_kl = b0_val_kl if b0_val_kl is not None else dl.get("b0_val_kl")
+        best_val_kl = best_val_kl if best_val_kl is not None else dl.get("best_val_kl")
+        best_delta = best_delta if best_delta is not None else dl.get("best_val_kl_delta_pct")
+        best_step = best_step if best_step is not None else dl.get("best_step")
+        best_alpha = best_alpha if best_alpha is not None else dl.get("best_alpha")
+
+    tc_prog = msi_log.get("teacher_cache_progress") or asus_log.get("teacher_cache_progress")
+    tc_ready = bool(hw.get("teacher_cache_ready") or msi_log.get("teacher_cache_reused") or msi_log.get("plan") or rep)
+    patch_rcpt = (rep.get("patch_receipt") if rep and isinstance(rep.get("patch_receipt"), dict) else None) or msi_log.get("patch")
+    plan = (rep.get("vram_plan") if rep and isinstance(rep.get("vram_plan"), dict) else None) or msi_log.get("plan")
+
+    # Estimate per-node TeacherCache streaming progress from /proc/<pid>/io read_bytes (zero extra SSH/disk reads)
+    tc_total_layers = int((tc_prog or {}).get("tot") or 40)
+    tc_confirmed_layers = tc_total_layers if tc_ready else int((tc_prog or {}).get("cur") or 0)
+    est_fracs = []
+    est_etas = []
+    for n in active_nodes:
+        rb_bytes = int(((n.get("io") or {}).get("read_bytes")) or 0)
+        el_s = max(1, int(n.get("elapsed_s") or 0))
+        io_mb_s = round(rb_bytes / (1024.0 * 1024.0) / el_s, 1) if rb_bytes > 0 else None
+        raw_frac = min(0.98, max(0.0, rb_bytes / float(FITQ_RAW_MODEL_BYTES))) if rb_bytes > 0 else 0.0
+        n_log_tc = n.get("teacher_cache_progress") or tc_prog
+        n_conf = tc_total_layers if tc_ready else int((n_log_tc or {}).get("cur") or 0)
+        n_est_l = tc_total_layers if tc_ready else min(tc_total_layers - 1, max(n_conf, int(raw_frac * tc_total_layers)))
+        n_est_f = 1.0 if tc_ready else max(n_conf / float(max(1, tc_total_layers)), raw_frac)
+        n_tc_eta = None
+        if (not tc_ready) and n["status"] == "running" and rb_bytes > (20 * 1024 ** 3) and el_s >= 30:
+            rate_bps = rb_bytes / float(el_s)
+            rem_b = max(0.0, float(FITQ_RAW_MODEL_BYTES) - rb_bytes)
+            n_tc_eta = int(rem_b / max(1.0, rate_bps))
+        n["io_read_mb_s"] = io_mb_s
+        n["tc_confirmed_layers"] = n_conf
+        n["tc_est_layers"] = n_est_l
+        n["tc_est_frac"] = round(n_est_f, 4)
+        n["tc_eta_s"] = n_tc_eta
+        if n["status"] == "running" and not tc_ready:
+            est_fracs.append(n_est_f)
+            if n_tc_eta is not None:
+                est_etas.append(n_tc_eta)
+    tc_est_frac = 1.0 if tc_ready else (min(est_fracs) if est_fracs else (tc_confirmed_layers / float(max(1, tc_total_layers))))
+    tc_est_layers_done = tc_total_layers if tc_ready else max(tc_confirmed_layers, int(tc_est_frac * tc_total_layers))
+    tc_est_eta_s = None if tc_ready else (max(est_etas) if est_etas else None)
+
+    # Fine-grained stage
+    if done:
+        stage = "done"
+    elif failed:
+        stage = "failed"
+    elif patch_rcpt or msi_log.get("early_stopped") or (steps_total and last_step >= steps_total and not active):
+        stage = "patching"
+    elif last_step > 0 or b0_val_kl is not None:
+        stage = "training" if last_step > 0 else "b0_eval"
+    elif msi_log.get("layer_sync") or msi_log.get("plan"):
+        stage = "b0_eval"
+    elif msi_log.get("connected") or tc_prog or hw.get("teacher_cache_ready"):
+        stage = "teacher_cache"
+    elif msi_log.get("listening") or asus_log.get("connected") or rb_disk.get("exists"):
+        stage = "connecting" if (msi_log.get("listening") or rb_disk.get("exists")) else "rollback"
+    elif active:
+        stage = "rollback"
+    elif stopped:
+        stage = "stopped"
+    else:
+        stage = "pending"
+
+    # Also detect active patching when final eval step finished while process still running
+    if active and steps_total and last_eval and int(last_eval.get("step") or 0) >= int(steps_total):
+        stage = "patching"
+    elif active and msi_log.get("early_stopped"):
+        stage = "patching"
+
+    # Progress estimate (0..100): Rollback 2, Connect 3, TeacherCache 3->38, B0 Eval 38->44, Train 44->92, Patch 92->100
+    avg_step_s = (
+        float(rep["sec_per_step"]) if (rep and rep.get("sec_per_step") is not None)
+        else (float(last_eval["avg_step_s"]) if (last_eval and last_eval.get("avg_step_s") is not None)
+              else (float(last_early["step_s"]) if (last_early and last_early.get("step_s") is not None) else None))
+    )
+    eta_s = None
+    if done:
+        pct = 100.0
+        eta_s = 0
+    elif stage == "patching":
+        pct = 95.0
+    elif stage == "training":
+        frac = min(1.0, max(0.0, float(last_step) / max(1, int(steps_total))))
+        pct = round(44.0 + frac * 48.0, 1)
+        if avg_step_s and avg_step_s > 0:
+            rem_steps = max(0, int(steps_total) - int(last_step))
+            eta_s = int(rem_steps * avg_step_s)
+    elif stage == "b0_eval":
+        pct = 40.0
+    elif stage == "teacher_cache":
+        if tc_prog and tc_prog.get("tot"):
+            tc_f = max(tc_est_frac, min(1.0, float(tc_prog.get("cur") or 0) / max(1, int(tc_prog["tot"]))))
+            pct = round(5.0 + tc_f * 33.0, 1)
+            conf_f = float(tc_prog.get("cur") or 0) / max(1, int(tc_prog["tot"]))
+            if conf_f > 0.05 and tc_prog.get("elapsed_s"):
+                eta_s = int((float(tc_prog["elapsed_s"]) / conf_f) * (1.0 - conf_f))
+            else:
+                eta_s = tc_est_eta_s
+        else:
+            pct = round(5.0 + tc_est_frac * 33.0, 1)
+            eta_s = tc_est_eta_s
+    elif stage == "connecting":
+        pct = 4.0
+    elif stage == "rollback":
+        pct = 2.0
+    else:
+        pct = 0.0
+
+    # Rollback metadata merged from disk stat and log
+    rb_log = msi_log.get("rollback") or {}
+    rollback = {
+        "exists": bool(rb_disk.get("exists") or rb_log),
+        "bytes": int(rb_disk.get("bytes") or 0),
+        "mtime": rb_disk.get("mtime"),
+        "tensor_count": rb_log.get("tensor_count"),
+        "sidecar_mib": rb_log.get("sidecar_mib"),
+        "path": rb_log.get("path"),
+    }
+
+    alerts = []
+    for n in active_nodes:
+        alerts.extend(n["alerts"])
+    if guard_rejected:
+        alerts.append({"level": "warn", "msg": f"Heal guard rejected all improving steps ({guard_rejected_steps}); kept B0 scales"})
+
+    return {
+        "started": started,
+        "active": active,
+        "done": done,
+        "failed": failed,
+        "stopped": stopped,
+        "status": status,
+        "stage": stage,
+        "pct": pct,
+        "eta_s": eta_s,
+        "multi_host": multi_host,
+        "world_size": world_size,
+        "script_msi_exists": bool(heal_raw.get("script_msi_exists")),
+        "script_asus_exists": bool(heal_raw.get("script_asus_exists")),
+        "config": cfg,
+        "rollback": rollback,
+        "teacher_cache": {
+            "ready": tc_ready,
+            "reused": bool(msi_log.get("teacher_cache_reused")),
+            "invalidated": bool(msi_log.get("teacher_cache_invalidated")),
+            "progress": tc_prog,
+            "total_layers": tc_total_layers,
+            "confirmed_layers": tc_confirmed_layers,
+            "est_layers_done": tc_est_layers_done,
+            "est_frac": round(tc_est_frac, 4),
+            "est_eta_s": tc_est_eta_s,
+            "raw_model_bytes": FITQ_RAW_MODEL_BYTES,
+            "is_estimated": bool(not tc_ready and tc_est_layers_done > tc_confirmed_layers),
+            "files": hw.get("files") or [],
+            "bytes": int(hw.get("bytes") or 0),
+            "meta": hw.get("teacher_cache_meta"),
+            "events": msi_log.get("teacher_cache_events") or [],
+        },
+        "plan": plan,
+        "layer_sync": msi_log.get("layer_sync"),
+        "b0": {
+            "val_kl": b0_val_kl,
+            "macro_kl": b0_val.get("macro_kl"),
+            "top1_pct": b0_val.get("top1_pct"),
+            "elapsed_s": b0_val.get("elapsed_s"),
+            "guard_val_kl": b0_guard_kl,
+        },
+        "training": {
+            "step": last_step,
+            "steps_total": int(steps_total),
+            "avg_step_s": avg_step_s,
+            "train_fwd_kl": (last_early or {}).get("train_fwd_kl") if last_early else None,
+            "last_lr": (last_eval or {}).get("lr"),
+            "last_rms_delta": (last_eval or {}).get("rms_delta"),
+            "last_val_kl": (last_eval or {}).get("val_kl"),
+            "last_val_kl_delta_pct": (last_eval or {}).get("val_kl_delta_pct"),
+            "last_guard_val_kl": (last_eval or {}).get("guard_val_kl"),
+            "last_guard_val_delta_pct": (last_eval or {}).get("guard_val_delta_pct"),
+            "last_guard_ok": (last_eval or {}).get("guard_ok"),
+            "best_step": best_step,
+            "best_val_kl": best_val_kl,
+            "best_val_kl_delta_pct": best_delta,
+            "best_alpha": best_alpha,
+            "guard_b0_kl": b0_guard_kl,
+            "guard_best_kl": best_guard_kl,
+            "guard_max_regress_pct": (rep or {}).get("guard_max_regress_pct") if (rep and rep.get("guard_max_regress_pct") is not None) else cfg.get("guard_max_regress_pct"),
+            "guard_rejected_steps": guard_rejected_steps,
+            "guard_rejected": guard_rejected,
+            "early_stopped": msi_log.get("early_stopped"),
+            "peak_vram_gib": (rep or {}).get("peak_vram_gib") or (msi_log.get("done") or {}).get("peak_vram_gib"),
+            "train_elapsed_s": (rep or {}).get("train_elapsed_s") or (msi_log.get("done") or {}).get("train_elapsed_s"),
+            "total_elapsed_s": (rep or {}).get("total_elapsed_s") or (msi_log.get("done") or {}).get("total_elapsed_s"),
+            "trace": trace,
+            "early_steps": early_steps,
+        },
+        "alpha_sweep": (rep or {}).get("alpha_sweep"),
+        "patch_receipt": patch_rcpt,
+        "report_exists": rep is not None,
+        "controls": (rep or {}).get("controls"),
+        "nodes": {
+            "lead": node_lead,
+            "worker": node_work if multi_host else None,
+        },
+        "alerts": alerts,
+    }
+
+
 def _enrich_fitq_p4(p4_raw: Dict[str, Any], procs_sp1: Dict[str, Any], procs_sp2: Dict[str, Any],
                     sp1: Dict[str, Any], sp2: Dict[str, Any],
                     layers_total: int, p3_done: bool, now_f: float) -> Dict[str, Any]:
@@ -6108,8 +6835,43 @@ def build_fitq_summary() -> Dict[str, Any]:
     p4 = _enrich_fitq_p4(p4_raw, procs.get("sp1") or {}, procs.get("sp2") or {}, sp1, sp2, layers_total, p3_done, now_f)
     p4_done = p4["done"]
 
+    heal_raw = fw.get("heal") or {}
+    heal = _enrich_fitq_heal(heal_raw, procs.get("sp1") or {}, procs.get("sp2") or {}, sp1, sp2, now_f)
+    heal_done = heal["done"]
+
     # Overall active phase
-    if p4_done:
+    if heal_done:
+        active_phase = "done"
+        meta_pill = "Heal Done"
+    elif heal["started"]:
+        active_phase = "heal"
+        hs = heal["stage"]
+        if heal["failed"]:
+            meta_pill = "Heal · Failed"
+        elif heal["stopped"]:
+            meta_pill = "Heal · Stopped"
+        elif hs == "patching":
+            meta_pill = "Heal · Patching"
+        elif hs == "training":
+            meta_pill = f"Heal · s{heal['training']['step']}/{heal['training']['steps_total']}"
+        elif hs == "b0_eval":
+            meta_pill = "Heal · B0 Eval"
+        elif hs == "teacher_cache":
+            tc = heal["teacher_cache"]
+            tcp = tc.get("progress") or {}
+            if tcp.get("cur") and tcp.get("tot"):
+                meta_pill = f"Heal · TC {tcp['cur']}/{tcp['tot']}"
+            elif tc.get("est_layers_done"):
+                meta_pill = f"Heal · TC ~{tc['est_layers_done']}/{tc.get('total_layers') or 40}"
+            else:
+                meta_pill = "Heal · TCache"
+        elif hs == "connecting":
+            meta_pill = "Heal · Connect"
+        elif hs == "rollback":
+            meta_pill = "Heal · Rollback"
+        else:
+            meta_pill = "Heal"
+    elif p4_done:
         active_phase = "done"
         meta_pill = "Done"
     elif p4["started"]:
@@ -6164,12 +6926,15 @@ def build_fitq_summary() -> Dict[str, Any]:
         active_phase = "idle"
         meta_pill = "Idle"
 
-    all_alerts = p4["alerts"] if p4["started"] else (p3_alerts if p3_started else (run_gen["alerts"] + run_pers["alerts"]))
+    all_alerts = (
+        heal["alerts"] if heal["started"]
+        else (p4["alerts"] if p4["started"] else (p3_alerts if p3_started else (run_gen["alerts"] + run_pers["alerts"])))
+    )
     if any(a["level"] == "crit" for a in all_alerts):
         overall_health = "crit"
     elif any(a["level"] == "warn" for a in all_alerts):
         overall_health = "warn"
-    elif run_gen["status"] == "running" or run_pers["status"] == "running" or p3_active or p4["active"] or p4_done:
+    elif run_gen["status"] == "running" or run_pers["status"] == "running" or p3_active or p4["active"] or p4_done or heal["active"] or heal_done:
         overall_health = "ok"
     else:
         overall_health = "warn"
@@ -6183,6 +6948,7 @@ def build_fitq_summary() -> Dict[str, Any]:
         "server_ts": int(now_f),
         "last_poll_ts": last_ts,
         "available": bool(fw),
+        "fitq_version": "2.0.3",
         "active_phase": active_phase,
         "overall_health": overall_health,
         "meta_pill": meta_pill,
@@ -6209,6 +6975,11 @@ def build_fitq_summary() -> Dict[str, Any]:
             "p4_eval_done": p4["eval"]["done"],
             "p4_backup_done": p4["backup"]["done"],
             "p4_done": p4_done,
+            "heal_started": heal["started"],
+            "heal_active": heal["active"],
+            "heal_done": heal_done,
+            "heal_pct": heal["pct"],
+            "heal_stage": heal["stage"],
         },
         "phase1": p1,
         "phase2": {"general": run_gen, "personal": run_pers},
@@ -6252,6 +7023,7 @@ def build_fitq_summary() -> Dict[str, Any]:
             "alerts": p3_alerts,
         },
         "phase4": p4,
+        "heal": heal,
         "alerts": all_alerts,
         "history": hist,
     }
@@ -6269,7 +7041,8 @@ def _record_fitq_history(now_f: float) -> None:
     def _pick_proc(proc_map):
         ps = proc_map.get("procs") or []
         return (
-            next((p for p in ps if p.get("module") == "fitq.convert.driver"), None)
+            next((p for p in ps if p.get("module") == "fitq heal"), None)
+            or next((p for p in ps if p.get("module") == "fitq.convert.driver"), None)
             or next((p for p in ps if p.get("module") == "fitq eval"), None)
             or next((p for p in ps if p.get("module") == "fitq verify"), None)
             or next((p for p in ps if p.get("module") == "fitq.budget.fisher_sens"), None)

@@ -59,6 +59,7 @@
     "out_dir": "~/fitq_workspace/out/dsv41_run",
     "backup_match": "fitq2-",
     "lead_hostname": "spark-01",
-    "worker_hostname": "spark-02"
+    "worker_hostname": "spark-02",
+    "raw_model_bytes": 510242121318
   }
 }
