@@ -1367,6 +1367,120 @@
   .bar-fill.purple-fill { background: var(--purple); }
   .bar-fill.blue-fill { background: var(--blue); }
   .bar-fill.green-fill { background: var(--green); }
+  .bar-fill.teal-fill { background: var(--teal); opacity: 0.72; }
+  .bar-fill.kv-active { position: absolute; left: 0; top: 0; background: var(--blue); z-index: 1; }
+
+  /* LLM / HyperFlare Telemetry Layout */
+  .llm-telemetry-card {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 420px;
+  }
+  @supports not (content-visibility: auto) {
+    .llm-telemetry-card { contain: layout style paint; }
+  }
+  .llm-subgrid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px;
+    margin-bottom: 8px;
+  }
+  .llm-subgrid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  @media (max-width: 780px) {
+    .llm-subgrid, .llm-subgrid.two { grid-template-columns: 1fr; }
+  }
+  .llm-subpanel { padding: 7px 9px; }
+  .llm-subpanel-hdr {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--text-3);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-bottom: 5px;
+  }
+  .llm-subpanel-hdr span.mono { font-family: var(--mono); color: var(--text); text-transform: none; letter-spacing: 0; }
+  .llm-kv-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-family: var(--mono);
+    font-size: 10px;
+  }
+  .llm-kv-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--text-2);
+  }
+  .llm-kv-row strong { color: var(--text); font-weight: 700; }
+  .mtp-bars {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 4px;
+    align-items: end;
+    height: 46px;
+    margin-top: 5px;
+  }
+  .mtp-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    height: 100%;
+    justify-content: flex-end;
+  }
+  .mtp-track {
+    width: 100%;
+    flex: 1;
+    min-height: 22px;
+    background: var(--gauge-track);
+    border-top: 1px solid var(--bevel-lo);
+    border-left: 1px solid var(--bevel-lo);
+    display: flex;
+    align-items: flex-end;
+    overflow: hidden;
+  }
+  .mtp-fill {
+    width: 100%;
+    background: var(--blue);
+    transition: height 0.3s ease;
+  }
+  .mtp-pct {
+    font-family: var(--mono);
+    font-size: 8.5px;
+    color: var(--text-2);
+    line-height: 1;
+  }
+  .mtp-lbl {
+    font-family: var(--mono);
+    font-size: 8.5px;
+    color: var(--text-3);
+    line-height: 1;
+  }
+  .engram-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px 12px;
+    padding: 6px 9px;
+    margin-bottom: 8px;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--text-2);
+  }
+  .engram-strip .eg-title {
+    font-family: var(--sans);
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--text);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .engram-strip strong { color: var(--text); }
   .bar-foot {
     display: flex;
     justify-content: space-between;
@@ -3161,7 +3275,7 @@
         <div class="form-row">
           <div class="field">
             <label>Engine</label>
-            <input id="sm-engine" placeholder="vLLM, TensorFold, ComfyUI, Isaac, MuJoCo" />
+            <input id="sm-engine" placeholder="HyperFlare, vLLM, TensorFold, ComfyUI, Isaac, MuJoCo" />
           </div>
           <div class="field">
             <label>Status</label>
@@ -3422,6 +3536,12 @@ function fmtUsd(v) {
   return '$' + (Number(v) < 1 ? Number(v).toFixed(3) : Number(v).toFixed(2));
 }
 function fmtMs(v) { return v == null || isNaN(v) ? '—' : Number(v).toFixed(Number(v) >= 100 ? 0 : 1) + ' ms'; }
+function fmtLatency(ms) {
+  if (ms == null || isNaN(ms)) return '—';
+  const v = Number(ms);
+  if (v >= 1000) return (v / 1000).toFixed(v >= 10000 ? 1 : 2) + ' s';
+  return v.toFixed(v >= 100 ? 0 : 1) + ' ms';
+}
 function fmtAgo(ts) {
   if (!ts) return '—';
   const diff = Math.max(0, Math.floor(Date.now() / 1000) - Number(ts));
@@ -3915,6 +4035,52 @@ function updateSparksScopePill(nodes) {
   }
 }
 
+function detectLiveLlmTopology(nodes) {
+  const entries = [];
+  (nodes || []).forEach(n => {
+    const w = (n.workloads || []).find(item => item.category === 'llm');
+    if (w || n.llm_metrics) {
+      entries.push({ node: n, workload: w || null, llm: n.llm_metrics || null });
+    }
+  });
+  if (!entries.length) return null;
+  const headEntry = entries.find(e => e.llm)
+    || entries.find(e => e.workload && e.workload.meta && (e.workload.meta.rank === 0 || e.workload.meta.port))
+    || entries[0];
+  const engine = (headEntry.llm && headEntry.llm.engine)
+    || (headEntry.workload && headEntry.workload.engine)
+    || 'LLM';
+  const model = (headEntry.llm && headEntry.llm.model_alias)
+    || (headEntry.workload && headEntry.workload.meta && headEntry.workload.meta.served_model)
+    || (headEntry.workload && headEntry.workload.title)
+    || engine;
+  const port = (headEntry.llm && headEntry.llm.port)
+    || (headEntry.workload && headEntry.workload.meta && headEntry.workload.meta.port)
+    || '';
+  const tp = (headEntry.llm && headEntry.llm.tp_size)
+    || (headEntry.workload && headEntry.workload.meta && headEntry.workload.meta.tp)
+    || entries.length;
+  const roles = {};
+  entries.forEach(e => {
+    const rank = (e.workload && e.workload.meta && e.workload.meta.rank != null)
+      ? e.workload.meta.rank
+      : (e === headEntry ? 0 : 1);
+    const isHead = e === headEntry || rank === 0;
+    roles[e.node.id] = isHead
+      ? { role: 'head', badge: tp > 1 ? `HEAD · RANK ${rank}` : 'HEAD · SOLO', detail: port ? `API :${port}` : engine }
+      : { role: 'worker', badge: `WORKER · RANK ${rank}`, detail: engine };
+  });
+  return {
+    engine,
+    model,
+    port,
+    tp,
+    headNode: headEntry.node,
+    workerNodes: entries.filter(e => e !== headEntry).map(e => e.node),
+    roles,
+  };
+}
+
 function renderClusterDiagram(nodes) {
   const strip = document.getElementById('cluster-link-strip');
   const sp2 = nodes.find(n => n.id === 'sp2'); // ASUS (left, aligns with ASUS node card)
@@ -3922,12 +4088,26 @@ function renderClusterDiagram(nodes) {
   const mode = (clusterModeCache && clusterModeCache.current) || 'idle';
   const tp2Active = mode === 'dsv41-tf';
   const soloActive = mode === 'qwen4';
+  const liveTopo = mode === 'idle' ? detectLiveLlmTopology(nodes) : null;
+  const effRoles = (clusterRolesCache && Object.keys(clusterRolesCache).length)
+    ? clusterRolesCache
+    : ((liveTopo && liveTopo.roles) || {});
 
   const modeSub = document.getElementById('mode-current-sub');
   if (modeSub) {
     const busyList = nodes.filter(n => (n.workloads || []).some(w => w.category !== 'llm')).map(n => n.name.replace(' Spark', ''));
     let txt = 'Serving: ' + modeLabel(mode);
-    if (mode === 'idle' && busyList.length) txt += ` · Compute: ${busyList.join(', ')}`;
+    if (liveTopo) {
+      const headShort = liveTopo.headNode.name.replace(' Spark', '');
+      const portTxt = liveTopo.port ? ` :${privacyMode ? '••••' : liveTopo.port}` : '';
+      const tpTxt = liveTopo.tp > 1 ? ` TP=${liveTopo.tp}` : '';
+      const workerPart = liveTopo.workerNodes.length
+        ? ` + ${liveTopo.workerNodes.map(w => w.name.replace(' Spark', '')).join(', ')} rank 1`
+        : '';
+      txt = `Serving: ${liveTopo.engine}${tpTxt} · ${liveTopo.model} (${headShort} rank 0${portTxt}${workerPart})`;
+    } else if (mode === 'idle' && busyList.length) {
+      txt += ` · Compute: ${busyList.join(', ')}`;
+    }
     modeSub.textContent = txt;
   }
   if (!strip) return;
@@ -3944,7 +4124,7 @@ function renderClusterDiagram(nodes) {
 
   const mkEndpoint = (n, fallbackName, fallbackRole) => {
     const online = !!(n && n.online);
-    const roleObj = (n && clusterRolesCache) ? clusterRolesCache[n.id] : null;
+    const roleObj = n ? effRoles[n.id] : null;
     const roleTxt = roleObj ? roleObj.badge : fallbackRole;
     const swapG = n && n.memory && n.memory.swap_used_mib ? n.memory.swap_used_mib / 1024 : 0;
     const cpuT = n && n.cpu_temp != null ? n.cpu_temp : 0;
@@ -3968,7 +4148,13 @@ function renderClusterDiagram(nodes) {
     `;
   };
 
-  const linkLabel = tp2Active ? 'TP=2 · TENSORFOLD' : (soloActive ? 'SOLO ON ASUS' : (upCount > 0 ? `${upCount}× ${spdLabel} CX7` : 'CX7 OFFLINE'));
+  const linkLabel = tp2Active
+    ? 'TP=2 · TENSORFOLD'
+    : (soloActive
+      ? 'SOLO ON ASUS'
+      : (liveTopo && liveTopo.tp > 1
+        ? `TP=${liveTopo.tp} · ${liveTopo.engine.toUpperCase()}`
+        : (upCount > 0 ? `${upCount}× ${spdLabel} CX7` : 'CX7 OFFLINE')));
   const pkTxt = cx7WindowPeakBps != null && cx7WindowPeakBps > 0 ? ` · pk ${fmtByteRate(cx7WindowPeakBps)}` : '';
   const m2aTxt = m2aBps != null ? fmtByteRate(m2aBps) : '—';
   const a2mTxt = a2mBps != null ? fmtByteRate(a2mBps) : '—';
@@ -4172,6 +4358,13 @@ function formatJobCard(w) {
 function renderNodes(nodes) {
   const grid = document.getElementById('nodes-grid');
   const headId = (clusterModeCache && clusterModeCache.head_node) || 'sp2';
+  const liveTopo = ((clusterModeCache && clusterModeCache.current) || 'idle') === 'idle'
+    ? detectLiveLlmTopology(nodes)
+    : null;
+  const effRoles = (clusterRolesCache && Object.keys(clusterRolesCache).length)
+    ? clusterRolesCache
+    : ((liveTopo && liveTopo.roles) || {});
+  const sharedLlmAlias = (nodes.find(n => n.llm_metrics && n.llm_metrics.model_alias)?.llm_metrics.model_alias) || '';
   const orderedNodes = [...nodes].sort((a, b) => {
     if (a.id === headId && b.id !== headId) return -1;
     if (b.id === headId && a.id !== headId) return 1;
@@ -4186,7 +4379,7 @@ function renderNodes(nodes) {
     const memPct = Math.min(100, (memUsed / memTotal) * 100);
     const gpuPct = Math.min(100, (gpuMem / memTotal) * 100);
     const diskStr = n.disk && n.disk.used_pct != null ? `${n.disk.used_gb}/${n.disk.total_gb}G (${n.disk.used_pct}%)` : '—';
-    const clusterRole = clusterRolesCache ? clusterRolesCache[n.id] : null;
+    const clusterRole = effRoles[n.id] || null;
     const roleBadgeHtml = clusterRole ? `<span class="tb-badge role-${esc(clusterRole.role)}">${esc(clusterRole.badge)}</span>` : '';
 
     const swapHot = n.online && swapGib >= 8;
@@ -4217,12 +4410,16 @@ function renderNodes(nodes) {
     const workloadsHtml = (n.workloads && n.workloads.length)
       ? n.workloads.map(w => {
           const fmt = formatJobCard(w);
+          let displayTitle = fmt.title;
+          if (w.engine === 'HyperFlare' && sharedLlmAlias && w.meta && !w.meta.served_model && w.meta.rank != null) {
+            displayTitle = `${sharedLlmAlias} (Rank ${w.meta.rank})`;
+          }
           return `
             <div class="well workload-item">
               <div class="workload-top">
                 <div class="workload-left">
                   <span class="pill ${esc(w.category)}">${esc(w.category)}</span>
-                  <span class="workload-title" title="${esc(maskDetail(w.detail) || fmt.title)}">${esc(fmt.title)}</span>
+                  <span class="workload-title" title="${esc(maskDetail(w.detail) || displayTitle)}">${esc(displayTitle)}</span>
                 </div>
                 <div class="workload-stats">
                   ${esc(w.engine)}${w.gpu_mem_mib > 0 ? ' · GPU ' + fmtGiB(w.gpu_mem_mib) : ''}${w.elapsed ? ' · ' + esc(w.elapsed) : ''}
@@ -4300,25 +4497,34 @@ function renderNodes(nodes) {
   }).join('');
 }
 
-function renderMiniSpark(rows, getter, color) {
+function renderMiniSpark(rows, getter, color, opts) {
+  const o = opts || {};
+  const unit = o.unit || 'tok/s';
+  const minMax = o.minMax != null ? o.minMax : 10;
+  const emptyText = o.empty || `Collecting ${unit}...`;
   if (!rows || rows.length < 2) {
-    return `<svg class="mini-spark" viewBox="0 0 280 52"><text x="140" y="30" text-anchor="middle" fill="var(--text-3)" font-size="10.5" font-family="var(--mono)">Collecting tok/s...</text></svg>`;
+    return `<svg class="mini-spark" viewBox="0 0 560 48"><text x="280" y="28" text-anchor="middle" fill="var(--text-3)" font-size="11" font-family="var(--mono)">${esc(emptyText)}</text></svg>`;
   }
-  const W = 280, H = 52, pad = 4;
-  const vals = rows.map(r => getter(r) || 0);
-  const maxV = Math.max(10, ...vals);
-  const stepX = (W - pad * 2) / Math.max(1, rows.length - 1);
+  const W = 560, H = 48, padX = 2, padY = 5;
+  const vals = rows.map(r => {
+    const v = getter(r);
+    return (v != null && isFinite(v)) ? Number(v) : 0;
+  });
+  const peakRaw = Math.max(0, ...vals);
+  const maxV = Math.max(minMax, peakRaw);
+  const stepX = (W - padX * 2) / Math.max(1, rows.length - 1);
   let d = '';
   vals.forEach((v, i) => {
-    const x = (pad + i * stepX).toFixed(1);
-    const y = (H - pad - (v / maxV) * (H - pad * 2)).toFixed(1);
+    const x = (padX + i * stepX).toFixed(1);
+    const y = (H - padY - (v / maxV) * (H - padY * 2)).toFixed(1);
     d += (i === 0 ? 'M ' : ' L ') + x + ' ' + y;
   });
+  const areaD = `${d} L ${(W - padX).toFixed(1)} ${(H - padY).toFixed(1)} L ${padX} ${(H - padY).toFixed(1)} Z`;
   return `
-    <svg class="mini-spark" viewBox="0 0 ${W} ${H}">
-      <line x1="${pad}" y1="${H-pad}" x2="${W-pad}" y2="${H-pad}" stroke="var(--line)" stroke-width="1" />
-      <path d="${d}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-      <text x="${W-pad}" y="11" text-anchor="end" fill="var(--text-3)" font-size="9.5" font-family="var(--mono)">peak ${maxV.toFixed(1)} tok/s</text>
+    <svg class="mini-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <line x1="${padX}" y1="${H - padY}" x2="${W - padX}" y2="${H - padY}" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke" />
+      <path d="${areaD}" fill="${color}" fill-opacity="0.10" />
+      <path d="${d}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
     </svg>
   `;
 }
@@ -4332,13 +4538,14 @@ function renderEngines(nodes) {
   const llmNode = nodes.find(n => n.llm_metrics && (n.workloads || []).some(w => w.category === 'llm'))
     || nodes.find(n => n.llm_metrics);
   const llm = llmNode ? llmNode.llm_metrics : null;
+  const llmEngineName = llm ? (llm.engine || 'vLLM') : 'LLM';
 
   // Fold idle LLM & Media standby into compact inline pills inside Cluster Mode bar
   const pillsEl = document.getElementById('engine-idle-pills');
   if (pillsEl) {
     const llmPill = llm
-      ? `<span class="engine-pill active">vLLM · ${llm.running > 0 ? llm.decode_tok_s.toFixed(1) + ' tok/s' : 'Ready'}</span>`
-      : `<span class="engine-pill">vLLM: Standby</span>`;
+      ? `<span class="engine-pill active">${esc(llmEngineName)} · ${llm.running > 0 ? llm.decode_tok_s.toFixed(1) + ' tok/s' : (llm.sleeping ? 'Sleeping' : 'Ready')}</span>`
+      : `<span class="engine-pill">LLM: Standby</span>`;
     const vidPill = hasVid
       ? `<span class="engine-pill media-active">Media · ${vw.active ? 'Rendering' : 'Ready'}</span>`
       : `<span class="engine-pill">Media: Standby</span>`;
@@ -4472,53 +4679,266 @@ function renderEngines(nodes) {
   let llmCard = '';
   if (llm) {
     const llmWorkload = (llmNode.workloads || []).find(w => w.category === 'llm');
-    const modelTitle = llmWorkload ? llmWorkload.title : (llm.model_alias || 'vLLM');
+    const isFlare = (llm.engine || '').toLowerCase() === 'hyperflare';
+    const engineTitle = llm.engine ? `${llm.engine} Engine Telemetry` : 'LLM Engine Telemetry';
+    const modelTitle = llm.model_alias || (llmWorkload ? llmWorkload.title : 'LLM');
+    const subBits = [modelTitle];
+    if (llm.tp_size && llm.tp_size > 1) subBits.push(`TP=${llm.tp_size}`);
+    if (llm.max_model_len) subBits.push(`${fmtCompact(llm.max_model_len)} ctx`);
+    if (llm.port) subBits.push(`:${privacyMode ? '••••' : llm.port}`);
+    if (llm.uptime_s) subBits.push(`up ${fmtUptime(llm.uptime_s)}`);
+
+    const stateBadgeCls = llm.parked ? 'tb-badge offline' : (llm.running > 0 ? 'tb-badge active-job' : 'tb-badge llm-live');
+    const stateBadgeTxt = llm.sleeping
+      ? 'SLEEPING'
+      : (llm.parked ? 'PARKED' : (llm.running > 0 ? `ACTIVE (${llm.running} RUN)` : 'READY'));
+
+    // Row 1 KPIs: Decode, Prefill, TTFT, Concurrency
+    const decodeSubBits = [];
+    if (llm.decode_1m_tok_s != null && llm.decode_1m_tok_s > 0) decodeSubBits.push(`1m ${llm.decode_1m_tok_s.toFixed(1)}`);
+    if (llm.decode_per_req_tok_s != null) decodeSubBits.push(`user ${llm.decode_per_req_tok_s.toFixed(1)}/s`);
+    if (!decodeSubBits.length) decodeSubBits.push('tok/s (live)');
+
+    const prefillSubBits = [];
+    if (llm.prefill_new_kv_tok_s > 0) prefillSubBits.push(`new KV ${fmtCompact(Math.round(llm.prefill_new_kv_tok_s))}/s`);
+    if (llm.prefill_avg_tok_s != null) prefillSubBits.push(`avg ${fmtCompact(Math.round(llm.prefill_avg_tok_s))}/s`);
+    if (!prefillSubBits.length) prefillSubBits.push(`new KV ${llm.prefill_new_kv_tok_s.toFixed(0)}/s`);
+
+    const ttftScopeTag = llm.ttft_scope === 'live' ? 'live' : (llm.ttft_scope === 'session' ? 'avg' : '');
+    const tpotVal = llm.tpot_ms != null ? llm.tpot_ms : llm.itl_ms;
+    const tpotSub = tpotVal != null
+      ? `TPOT ${fmtMs(tpotVal)}${llm.tpot_ms != null && llm.itl_ms != null ? ` · step ${fmtMs(llm.itl_ms)}` : ''}`
+      : 'awaiting requests';
+
+    const maxConc = llm.max_concurrency || llm.lanes || 0;
+    const concMain = maxConc
+      ? `${llm.running}<span style="font-size:12px;color:var(--text-3)"> / ${maxConc}</span>`
+      : `${llm.running}<span style="font-size:12px;color:var(--text-3)"> / ${llm.waiting}q</span>`;
+    const concSubBits = [];
+    concSubBits.push(`queue ${llm.waiting}`);
+    if (llm.http_capacity) concSubBits.push(`http ${llm.http_inflight}/${llm.http_capacity}`);
+    if (llm.frontend_capacity) concSubBits.push(`fe ${llm.frontend_workers}/${llm.frontend_capacity}`);
+    if (!llm.http_capacity && llm.waiting_prompt_tokens > 0) concSubBits.push(`${fmtCompact(llm.waiting_prompt_tokens)} tok`);
+
+    // Row 2: KV Cache Dual-Layer Bar (Active + Prefix Cached)
+    const activeKvPct = Math.min(100, Math.max(0, llm.kv_cache_pct || 0));
+    const cachedKvPct = Math.min(100, Math.max(0, llm.kv_cache_cached_pct || 0));
+    const totalOccPct = Math.min(100, activeKvPct + cachedKvPct);
+    const hasDualKv = llm.kv_cache_cached_tokens != null && llm.kv_cache_pool_tokens != null;
+    const kvLegend = hasDualKv
+      ? `<span class="mem-legend"><span><i style="background:var(--blue);"></i>Active</span><span><i style="background:var(--teal);"></i>Prefix Cached</span></span>`
+      : '';
+    const kvRight = hasDualKv
+      ? `Active ${activeKvPct.toFixed(1)}% · Cached ${cachedKvPct.toFixed(1)}%`
+      : `${activeKvPct.toFixed(1)}%`;
+    const kvFootBits = [];
+    if (llm.kv_cache_pool_tokens) {
+      kvFootBits.push(`active ${fmtCompact(llm.kv_cache_used_tokens || 0)} / ${fmtCompact(llm.kv_cache_pool_tokens)} tok`);
+    }
+    if (llm.kv_cache_cached_tokens != null) {
+      const ckptTxt = llm.kv_snapshot_capacity ? ` (${llm.kv_cached_checkpoints}/${llm.kv_snapshot_capacity} ckpts)` : '';
+      kvFootBits.push(`cached ${fmtCompact(llm.kv_cache_cached_tokens)} tok${ckptTxt}`);
+    }
+    if (llm.kv_cache_free_tokens != null) {
+      kvFootBits.push(`free ${fmtCompact(llm.kv_cache_free_tokens)}`);
+    }
+    if (llm.kv_total_pages) {
+      const tierTxt = llm.kv_host_pages > 0
+        ? `VRAM ${fmtCompact(llm.kv_device_pages)} + Host ${fmtCompact(llm.kv_host_pages)} pg`
+        : `VRAM ${fmtCompact(llm.kv_device_pages || llm.kv_total_pages)} pg`;
+      kvFootBits.push(`${tierTxt} (${llm.kv_page_tokens || 128} tok/pg)`);
+    }
+
+    // Row 3: Subpanels (Latency & Requests, Prefix Cache, Speculative / MTP)
     const cacheLive = llm.cache_hit_live_pct != null ? llm.cache_hit_live_pct.toFixed(1) + '%' : '—';
     const cacheTot = llm.cache_hit_total_pct != null ? llm.cache_hit_total_pct.toFixed(1) + '%' : '—';
-    const specTxt = llm.spec_tok_per_draft != null ? `+${llm.spec_tok_per_draft} tok/round (${llm.spec_accept_pct}%)` : 'off';
+    const reqHitTxt = llm.cache_req_hit_pct != null
+      ? `${llm.cache_req_hit_pct.toFixed(1)}% (${llm.cache_req_hits}/${llm.cache_req_lookups})`
+      : '—';
+    const finishSummary = llm.finish_reasons && Object.keys(llm.finish_reasons).length
+      ? Object.entries(llm.finish_reasons).map(([k, v]) => `${k} ${v}`).join(' · ')
+      : '';
+
+    let specPanelHtml = '';
+    const hasSpec = llm.spec_draft_depth > 0 || llm.spec_accept_pct != null;
+    if (hasSpec) {
+      const tokPerStep = llm.spec_tok_per_draft != null ? (1 + llm.spec_tok_per_draft).toFixed(2) : null;
+      const depthBars = (llm.spec_depths && llm.spec_depths.length)
+        ? `<div class="mtp-bars" aria-label="MTP acceptance by draft depth">${llm.spec_depths.map(d => {
+            const h = Math.max(4, Math.min(100, d.pct || 0));
+            const clr = d.pct >= 65 ? 'var(--green)' : (d.pct >= 45 ? 'var(--blue)' : 'var(--amber)');
+            return `
+              <div class="mtp-col" title="Depth ${d.depth}: ${d.accepted.toLocaleString()} / ${d.offered.toLocaleString()} (${d.pct.toFixed(1)}%)">
+                <span class="mtp-pct">${Math.round(d.pct)}%</span>
+                <div class="mtp-track"><div class="mtp-fill" style="height:${h.toFixed(0)}%;background:${clr};"></div></div>
+                <span class="mtp-lbl">D${d.depth}</span>
+              </div>
+            `;
+          }).join('')}</div>`
+        : '';
+      specPanelHtml = `
+        <div class="well llm-subpanel">
+          <div class="llm-subpanel-hdr">
+            <span>Speculative${llm.spec_draft_depth ? ' · MTP-' + llm.spec_draft_depth : ''}</span>
+            <span class="mono">${tokPerStep ? tokPerStep + ' tok/step' : (llm.spec_accept_pct != null ? llm.spec_accept_pct + '%' : 'off')}</span>
+          </div>
+          <div class="llm-kv-rows">
+            <div class="llm-kv-row"><span>Accept Rate</span><strong>${llm.spec_accept_pct != null ? llm.spec_accept_pct.toFixed(1) + '%' : '—'}${llm.spec_tok_per_draft != null ? ' (+' + llm.spec_tok_per_draft.toFixed(2) + '/rnd)' : ''}</strong></div>
+            <div class="llm-kv-row"><span>GPU Decode</span><strong>${llm.decode_gpu_tok_s != null ? llm.decode_gpu_tok_s.toFixed(1) + ' tok/s' : '—'}${llm.spec_rounds ? ' · ' + fmtCompact(llm.spec_rounds) + ' rnds' : ''}</strong></div>
+          </div>
+          ${depthBars}
+        </div>
+      `;
+    }
+
+    const latencyPanelHtml = `
+      <div class="well llm-subpanel">
+        <div class="llm-subpanel-hdr">
+          <span>Latency Breakdown</span>
+          <span class="mono">${ttftScopeTag || 'session'}</span>
+        </div>
+        <div class="llm-kv-rows">
+          <div class="llm-kv-row"><span>TTFT / TTFR</span><strong>${fmtLatency(llm.ttft_ms)}${llm.ttfr_ms != null ? ' / ' + fmtLatency(llm.ttfr_ms) : ''}</strong></div>
+          <div class="llm-kv-row"><span>TPOT / Step ITL</span><strong>${fmtMs(llm.tpot_ms)} / ${fmtMs(llm.itl_ms)}</strong></div>
+          <div class="llm-kv-row"><span>Queue / E2E</span><strong>${fmtLatency(llm.queue_ms)} / ${fmtLatency(llm.e2e_avg_ms)}</strong></div>
+          <div class="llm-kv-row"><span>Completed</span><strong>${fmtCompact(llm.total_requests)} reqs</strong></div>
+        </div>
+      </div>
+    `;
+
+    const prefixPanelHtml = `
+      <div class="well llm-subpanel">
+        <div class="llm-subpanel-hdr">
+          <span>Prefix Cache &amp; Volume</span>
+          <span class="mono">${llm.cache_req_hit_pct != null ? llm.cache_req_hit_pct.toFixed(0) + '% req' : cacheLive}</span>
+        </div>
+        <div class="llm-kv-rows">
+          <div class="llm-kv-row"><span>Lookup Hits</span><strong>${esc(reqHitTxt)}</strong></div>
+          <div class="llm-kv-row"><span>Token Reuse</span><strong>${cacheLive}${cacheTot !== cacheLive ? ' (tot ' + cacheTot + ')' : ''}${llm.cached_prompt_tokens ? ' · ' + fmtCompact(llm.cached_prompt_tokens) : ''}</strong></div>
+          <div class="llm-kv-row"><span>Prompt / Gen</span><strong>${fmtCompact(llm.total_prompt_tokens)} / ${fmtCompact(llm.total_gen_tokens)}</strong></div>
+          ${llm.kv_snapshot_publications ? `<div class="llm-kv-row"><span>Checkpoints</span><strong>${llm.kv_cached_checkpoints} live · ${llm.kv_snapshot_publications} pub / ${llm.kv_snapshot_evictions} evict</strong></div>` : ''}
+        </div>
+      </div>
+    `;
+
+    // Row 4: NVMe Engram Strip (HyperFlare disk-backed embeddings)
+    let engramHtml = '';
+    if (llm.engram) {
+      const eg = llm.engram;
+      engramHtml = `
+        <div class="well engram-strip">
+          <span class="eg-title">NVMe Engram</span>
+          <span>Hit <strong>${eg.hit_pct != null ? eg.hit_pct.toFixed(1) + '%' : '—'}</strong></span>
+          <span>Rows <strong>${fmtCompact(eg.resident_rows)} / ${fmtCompact(eg.capacity_rows)}</strong> (${eg.resident_pct.toFixed(0)}% · ${fmtBytes(eg.cache_bytes)})</span>
+          <span>Disk <strong>${fmtBytes(eg.disk_bytes)}</strong> (${fmtCompact(eg.disk_reads)} rd)</span>
+          <span>Gather <strong>${eg.avg_gather_ms != null ? eg.avg_gather_ms.toFixed(2) + ' ms' : '—'}</strong></span>
+          <span>GPU Wait <strong>${eg.gpu_wait_pct != null ? eg.gpu_wait_pct.toFixed(2) + '%' : '—'}</strong></span>
+          <span>Prefetch <strong>${fmtCompact(eg.prefetch_rows)}</strong>${eg.prefetch_errors ? ` · <span class="swap-hot">${eg.prefetch_errors} err</span>` : ''}</span>
+        </div>
+      `;
+    }
+
+    // Health & meta footer
+    const clampedBits = llm.clamped_sampling
+      ? Object.entries(llm.clamped_sampling).map(([k, v]) => `${k} clamped ×${v}`)
+      : [];
     const healthBits = [
       llm.preemptions ? `preempt ${llm.preemptions}` : '',
+      llm.swapped_requests ? `swapped ${llm.swapped_requests}` : '',
+      llm.parked_requests ? `parked ${llm.parked_requests}` : '',
       llm.requeued ? `requeue ${llm.requeued}` : '',
       llm.restore_fallbacks ? `restore-fb ${llm.restore_fallbacks}` : '',
       llm.lost_cache_tokens ? `lost ${fmtCompact(llm.lost_cache_tokens)} tok` : '',
       llm.background_yields ? `yield ${llm.background_yields}` : '',
       llm.refusals ? `refused ${llm.refusals}` : '',
       llm.failures ? `failed ${llm.failures}` : '',
-      llm.disconnections ? `disc ${llm.disconnections}` : '',
+      llm.disconnections ? `cancelled ${llm.disconnections}` : '',
+      llm.reasoning_budget_cuts ? `budget-cut ${llm.reasoning_budget_cuts}` : '',
+      ...clampedBits,
     ].filter(Boolean);
-    const lanesTxt = llm.lanes ? ` · ${llm.lanes} lanes` : '';
-    const kvPoolTxt = llm.kv_cache_pool_tokens ? ` · pool ${fmtCompact(llm.kv_cache_pool_tokens)} tok${llm.kv_cache_used_tokens != null ? ` (${fmtCompact(llm.kv_cache_used_tokens)} used)` : ''}` : '';
-    const waitTokTxt = llm.waiting_prompt_tokens > 0 ? `<div class="metric-sub">queued ${fmtCompact(llm.waiting_prompt_tokens)} prompt tok</div>` : '';
-    const e2eTxt = llm.e2e_avg_ms != null ? `<span>e2e avg ${llm.e2e_avg_ms} ms</span>` : '';
+    const metaRightBits = [];
+    if (finishSummary) metaRightBits.push(finishSummary);
+    if (llm.vision_images > 0) metaRightBits.push(`vision ${llm.vision_images} img`);
+    if (llm.model_root && !privacyMode) metaRightBits.push(llm.model_root);
+
+    const hist = llm.history || [];
+    const decPeak = hist.length ? Math.max(...hist.map(r => Number(r.decode_tok_s) || 0)) : 0;
+    const prePeak = hist.length ? Math.max(...hist.map(r => Number(r.prefill_tok_s) || 0)) : 0;
+    const decStat = `now ${llm.decode_tok_s.toFixed(1)} · pk ${decPeak.toFixed(1)} tok/s`;
+    const preStat = `now ${llm.prefill_tok_s >= 1000 ? fmtCompact(Math.round(llm.prefill_tok_s)) : llm.prefill_tok_s.toFixed(0)} · pk ${prePeak >= 1000 ? fmtCompact(Math.round(prePeak)) : prePeak.toFixed(0)} tok/s`;
     llmCard = `
-      <div class="next-window">
+      <article class="next-window llm-telemetry-card" aria-label="${esc(engineTitle)}">
         <div class="next-titlebar">
-          <div class="tb-left"><span class="tb-box"></span><span class="tb-title">LLM Engine Telemetry</span><span class="tb-sub">${esc(modelTitle)} · :${esc(privacyMode ? '••••' : llm.port)}</span></div>
-          <span class="${llm.parked ? 'tb-badge offline' : 'tb-badge llm-live'}">${llm.parked ? 'PARKED' : (llm.running > 0 ? 'ACTIVE (' + llm.running + ' RUN)' : 'READY')}</span>
+          <div class="tb-left"><span class="tb-box"></span><span class="tb-title">${esc(engineTitle)}</span><span class="tb-sub">${esc(subBits.join(' · '))}</span></div>
+          <div class="tb-badges">
+            ${llm.spec_draft_depth ? `<span class="tb-badge role-worker">MTP-${llm.spec_draft_depth}</span>` : ''}
+            <span class="${stateBadgeCls}">${esc(stateBadgeTxt)}</span>
+          </div>
         </div>
         <div class="next-body">
           <div class="metrics-row">
-            <div class="well metric-box"><div class="metric-label">Decode</div><div class="metric-val blue">${llm.decode_tok_s.toFixed(1)}</div><div class="metric-sub">tok/s (live)</div></div>
-            <div class="well metric-box"><div class="metric-label">Prefill</div><div class="metric-val">${llm.prefill_tok_s.toFixed(0)}</div><div class="metric-sub">new KV ${llm.prefill_new_kv_tok_s.toFixed(0)}/s</div></div>
-            <div class="well metric-box"><div class="metric-label">Concurrency</div><div class="metric-val">${llm.running}<span style="font-size:12px;color:var(--text-3)"> / ${llm.waiting}q</span></div><div class="metric-sub">running / queue${lanesTxt}</div>${waitTokTxt}</div>
-            <div class="well metric-box"><div class="metric-label">Prefix Cache</div><div class="metric-val">${cacheLive}</div><div class="metric-sub">cumul ${cacheTot}</div></div>
+            <div class="well metric-box">
+              <div class="metric-label">Decode</div>
+              <div class="metric-val blue">${llm.decode_tok_s.toFixed(1)}</div>
+              <div class="metric-sub">${esc(decodeSubBits.join(' · '))}</div>
+            </div>
+            <div class="well metric-box">
+              <div class="metric-label">Prefill</div>
+              <div class="metric-val green">${llm.prefill_tok_s >= 1000 ? fmtCompact(Math.round(llm.prefill_tok_s)) : llm.prefill_tok_s.toFixed(0)}</div>
+              <div class="metric-sub">${esc(prefillSubBits.join(' · '))}</div>
+            </div>
+            <div class="well metric-box">
+              <div class="metric-label">TTFT${ttftScopeTag ? ' (' + ttftScopeTag + ')' : ''}</div>
+              <div class="metric-val">${esc(fmtLatency(llm.ttft_ms))}</div>
+              <div class="metric-sub">${esc(tpotSub)}</div>
+            </div>
+            <div class="well metric-box">
+              <div class="metric-label">Concurrency</div>
+              <div class="metric-val">${concMain}</div>
+              <div class="metric-sub">${esc(concSubBits.join(' · '))}</div>
+            </div>
           </div>
+
           <div class="bar-block" style="margin-bottom:9px;">
-            <div class="bar-header"><span>KV Cache Occupancy${kvPoolTxt}</span><span class="mono">${llm.kv_cache_pct.toFixed(1)}%</span></div>
-            <div class="bar-track"><div class="bar-fill blue-fill" style="width:${Math.min(100, llm.kv_cache_pct).toFixed(1)}%"></div></div>
-            <div class="bar-foot"><span>TTFT ${llm.ttft_ms != null ? llm.ttft_ms + ' ms' : '—'}</span><span>ITL ${llm.itl_ms != null ? llm.itl_ms + ' ms/tok' : '—'}</span><span>Spec ${esc(specTxt)}</span></div>
+            <div class="bar-header">
+              <span>KV Cache Pool${kvLegend}</span>
+              <span class="mono">${esc(kvRight)}</span>
+            </div>
+            <div class="bar-track">
+              ${hasDualKv ? `<div class="bar-fill teal-fill" style="width:${totalOccPct.toFixed(1)}%"></div>` : ''}
+              <div class="bar-fill ${hasDualKv ? 'kv-active' : 'blue-fill'}" style="width:${activeKvPct.toFixed(1)}%"></div>
+            </div>
+            <div class="bar-foot">${kvFootBits.map(b => `<span>${esc(b)}</span>`).join('')}</div>
           </div>
-          <div class="well chart-box" style="margin-bottom:7px;">
-            <div class="chart-title"><span>Decode Throughput (Session)</span><span class="subtle mono">tok/s</span></div>
-            ${renderMiniSpark(llm.history || [], r => r.decode_tok_s, 'var(--blue)')}
+
+          <div class="llm-subgrid ${hasSpec ? '' : 'two'}">
+            ${latencyPanelHtml}
+            ${prefixPanelHtml}
+            ${specPanelHtml}
           </div>
-          <div class="bar-foot"><span>${esc(healthBits.length ? healthBits.join(' · ') : 'all clean')}</span></div>
-          <div class="bar-foot"><span>reqs ${fmtCompact(llm.total_requests)} (finished)</span>${e2eTxt}<span>prompt ${fmtCompact(llm.total_prompt_tokens)} tok</span><span>generated ${fmtCompact(llm.total_gen_tokens)} tok</span></div>
+
+          ${engramHtml}
+
+          <div class="charts-grid two" style="margin-bottom:7px;">
+            <div class="well chart-box">
+              <div class="chart-title"><span>Decode Throughput (30m)</span><span class="chart-stat">${esc(decStat)}</span></div>
+              ${renderMiniSpark(hist, r => r.decode_tok_s, 'var(--blue)', { unit: 'tok/s', minMax: 10 })}
+            </div>
+            <div class="well chart-box">
+              <div class="chart-title"><span>Prefill Throughput (30m)</span><span class="chart-stat">${esc(preStat)}</span></div>
+              ${renderMiniSpark(hist, r => r.prefill_tok_s, 'var(--green)', { unit: 'tok/s', minMax: 100 })}
+            </div>
+          </div>
+
+          <div class="bar-foot">
+            <span>${esc(healthBits.length ? healthBits.join(' · ') : 'all clean')}</span>
+            ${metaRightBits.length ? `<span>${esc(metaRightBits.join(' · '))}</span>` : ''}
+          </div>
         </div>
-      </div>
+      </article>
     `;
   } else {
-    llmCard = `<div class="next-window"><div class="next-titlebar"><div class="tb-left"><span class="tb-box"></span><span class="tb-title">LLM Engine Telemetry</span></div><span class="tb-badge role-idle">STANDBY</span></div><div class="next-body"><div class="well empty-state">No vLLM /metrics endpoint detected on MSI or ASUS Spark.</div></div></div>`;
+    llmCard = `<div class="next-window"><div class="next-titlebar"><div class="tb-left"><span class="tb-box"></span><span class="tb-title">LLM Engine Telemetry</span></div><span class="tb-badge role-idle">STANDBY</span></div><div class="next-body"><div class="well empty-state">No HyperFlare / vLLM / TensorFold /metrics endpoint detected on MSI or ASUS Spark.</div></div></div>`;
   }
 
   if (llm && hasVid) {

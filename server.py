@@ -135,6 +135,103 @@ VLLM_METRIC_REGEX = (
     ")(\\s|$|\\{)"
 )
 
+FLARE_METRIC_REGEX = (
+    "^flare_("
+    "active_requests|"
+    "free_request_slots|"
+    "retiring_request_slots|"
+    "pending_requests|"
+    "swapped_requests|"
+    "parked_requests|"
+    "http_inflight_requests|"
+    "http_request_capacity|"
+    "frontend_active_workers|"
+    "frontend_worker_capacity|"
+    "kv_cache_usage_ratio|"
+    "kv_page_tokens|"
+    "total_kv_pages|"
+    "device_kv_pages|"
+    "host_kv_pages|"
+    "free_kv_pages|"
+    "free_device_kv_pages|"
+    "free_host_kv_pages|"
+    "cached_kv_pages|"
+    "cached_kv_pages_pinned|"
+    "cached_kv_pages_idle|"
+    "request_kv_pages|"
+    "reserved_kv_pages|"
+    "snapshot_backing_pages|"
+    "total_kv_tokens|"
+    "free_kv_tokens|"
+    "cached_kv_tokens|"
+    "request_kv_tokens|"
+    "cached_checkpoints|"
+    "snapshot_capacity|"
+    "free_snapshots|"
+    "snapshot_publications_total|"
+    "snapshot_evictions_total|"
+    "cache_lookups_total|"
+    "cache_hits_total|"
+    "cache_misses_total|"
+    "cache_lookup_tokens_total|"
+    "cache_reused_tokens_total|"
+    "host_cache_lookups_total|"
+    "host_cache_hits_total|"
+    "host_cache_reused_tokens_total|"
+    "prefill_tokens_total|"
+    "prompt_tokens_cached_total|"
+    "prompt_tokens_total|"
+    "generated_tokens_total|"
+    "generated_tokens_last_minute|"
+    "emitted_tokens_total|"
+    "accepted_draft_tokens_total|"
+    "draft_request_rounds_total|"
+    "verification_draft_tokens_total|"
+    "verification_request_rounds_total|"
+    "speculative_draft_tokens|"
+    "speculative_drafts_total|"
+    "speculative_gpu_nanoseconds_total|"
+    "speculative_emitted_tokens_total|"
+    "requests_admitted_total|"
+    "requests_completed_total|"
+    "requests_cancelled_total|"
+    "requests_failed_total|"
+    "requests_finished_total|"
+    "admission_rejections_total|"
+    "preemptions_total|"
+    "reasoning_budget_cuts_total|"
+    "sampling_parameter_clamped_total|"
+    "time_to_first_token_seconds_(sum|count)|"
+    "time_to_first_response_seconds_(sum|count)|"
+    "time_per_output_token_seconds_(sum|count)|"
+    "inter_token_latency_seconds_(sum|count)|"
+    "request_e2e_seconds_(sum|count)|"
+    "request_queue_seconds_(sum|count)|"
+    "request_prefill_seconds_(sum|count)|"
+    "request_decode_seconds_(sum|count)|"
+    "request_prefill_computed_tokens_(sum|count)|"
+    "request_generated_tokens_(sum|count)|"
+    "engram_gathers_total|"
+    "engram_gather_nanoseconds_total|"
+    "engram_row_cache_hits_total|"
+    "engram_row_cache_misses_total|"
+    "engram_row_cache_evictions_total|"
+    "engram_row_cache_resident_rows|"
+    "engram_row_cache_capacity_rows|"
+    "engram_row_cache_bytes|"
+    "engram_disk_reads_total|"
+    "engram_disk_bytes_total|"
+    "engram_prefetch_rows_loaded_total|"
+    "engram_prefetch_errors_total|"
+    "replay_gpu_nanoseconds_total|"
+    "replay_readiness_wait_nanoseconds_total|"
+    "replay_readiness_samples_total|"
+    "input_decoded_images_total|"
+    "uptime_seconds|"
+    "sleeping"
+    ")(\\s|$|\\{)"
+)
+
 COMFY_PROBE_PY = r'''
 import json, os, re, subprocess, urllib.request
 
@@ -2189,13 +2286,14 @@ REMOTE_PROBE_CMD = (
     "echo '===PROCS==='; ps -eo pid,pcpu,pmem,rss,etime,args --sort=-rss | head -n 45; "
     "echo '===VLLM_METRICS==='; "
     "mkey=''; for kf in \"$HOME/.local/state/dsv41-tf-surgical/api-key\" \"$HOME/.local/state/dsv41-surgical-v3/api-key\" \"$HOME/.config/dsv41-tf/api-key\"; do if [ -r \"$kf\" ]; then mkey=$(tr -d '\\r\\n' < \"$kf\" 2>/dev/null); break; fi; done; "
-    "vports=$(ps -eo args 2>/dev/null | awk '/[v]llm serve|[v]llm\\.entrypoints|[t]ensorfold[^ ]* serve/ {for(i=1;i<=NF;i++){if($i==\"--port\" && (i+1)<=NF && $(i+1) ~ /^[0-9]+$/) print $(i+1); else if($i ~ /^--port=[0-9]+$/) {sub(/^--port=/,\"\",$i); print $i}}}'); "
+    "vports=$(ps -eo args 2>/dev/null | awk '/[v]llm serve|[v]llm\\.entrypoints|[t]ensorfold[^ ]* serve|[f]lare run/ {for(i=1;i<=NF;i++){if($i==\"--port\" && (i+1)<=NF && $(i+1) ~ /^[0-9]+$/) print $(i+1); else if($i ~ /^--port=[0-9]+$/) {sub(/^--port=/,\"\",$i); print $i}}}'); "
     "seen=''; "
     "for p in $vports 18402 18401 18400 18301 8000 8001 30000; do "
     "  case \" $seen \" in *\" $p \"*) continue ;; esac; "
     "  seen=\"$seen $p\"; "
     "  if [ -n \"$mkey\" ]; then out=$(curl -sS -m 2 -H \"Authorization: Bearer $mkey\" http://127.0.0.1:$p/metrics 2>/dev/null); else out=$(curl -sS -m 2 http://127.0.0.1:$p/metrics 2>/dev/null); fi; "
-    "  if printf '%s\\n' \"$out\" | grep -Eq '^(vllm|tensorfold):'; then echo \"PORT:$p\"; printf '%s\\n' \"$out\" | grep -E '" + VLLM_METRIC_REGEX + "'; if [ -n \"$mkey\" ]; then out2=$(curl -sS -m 2 -H \"Authorization: Bearer $mkey\" http://127.0.0.1:$p/ 2>/dev/null); else out2=$(curl -sS -m 2 http://127.0.0.1:$p/ 2>/dev/null); fi; echo \"LIVE:$out2\"; break; fi; "
+    "  if printf '%s\\n' \"$out\" | grep -Eq '^flare_'; then echo \"ENGINE:hyperflare\"; echo \"PORT:$p\"; printf '%s\\n' \"$out\" | grep -E '" + FLARE_METRIC_REGEX + "'; out2=$(curl -sS -m 2 http://127.0.0.1:$p/v1/models 2>/dev/null | tr '\\r\\n' ' '); echo \"MODELS:$out2\"; break; "
+    "  elif printf '%s\\n' \"$out\" | grep -Eq '^(vllm|tensorfold):'; then echo \"PORT:$p\"; printf '%s\\n' \"$out\" | grep -E '" + VLLM_METRIC_REGEX + "'; if [ -n \"$mkey\" ]; then out2=$(curl -sS -m 2 -H \"Authorization: Bearer $mkey\" http://127.0.0.1:$p/ 2>/dev/null); else out2=$(curl -sS -m 2 http://127.0.0.1:$p/ 2>/dev/null); fi; echo \"LIVE:$out2\"; break; fi; "
     "done; "
     "echo '===STUDIO_JOBS==='; "
     "curl -sS -m 2 http://127.0.0.1:7870/api/jobs 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); print(json.dumps(d[:6]))' 2>/dev/null || true; "
@@ -2223,7 +2321,7 @@ STATE_LOCK = threading.Lock()
 LIVE_STATE: Dict[str, Dict[str, Any]] = {}
 PREV_LLM_RAW: Dict[str, Dict[str, Any]] = {}
 LLM_HISTORY: Dict[str, Deque[Dict[str, Any]]] = {
-    n["id"]: collections.deque(maxlen=60) for n in NODES
+    n["id"]: collections.deque(maxlen=120) for n in NODES
 }
 NODE_PATH_STATE: Dict[str, Dict[str, Any]] = {}
 NODE_CPU_PREV: Dict[str, Dict[str, Any]] = {}
@@ -2453,6 +2551,13 @@ def init_db() -> None:
             ("cx7_tx_bps", "REAL"),
             ("cx7_rx_bytes", "REAL"),
             ("cx7_tx_bytes", "REAL"),
+            ("llm_decode_tok_s", "REAL"),
+            ("llm_prefill_tok_s", "REAL"),
+            ("llm_ttft_ms", "REAL"),
+            ("llm_tpot_ms", "REAL"),
+            ("llm_kv_pct", "REAL"),
+            ("llm_kv_cached_pct", "REAL"),
+            ("llm_running", "INTEGER"),
         ):
             if col_name not in sample_cols:
                 conn.execute(f"ALTER TABLE samples ADD COLUMN {col_name} {col_decl}")
@@ -2507,18 +2612,376 @@ def extract_flag_value(cmd: str, flag: str) -> Optional[str]:
     return m.group(1).strip("'\"") if m else None
 
 
+def parse_flare_metrics(
+    node_id: str,
+    lines: List[str],
+    now_ts: float,
+    workload_meta: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    port = ""
+    raw_vals: Dict[str, float] = {}
+    spec_depths_raw: Dict[int, Dict[str, float]] = {}
+    finish_reasons: Dict[str, int] = {}
+    clamped_sampling: Dict[str, int] = {}
+    models_payload: Optional[Dict[str, Any]] = None
+
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("ENGINE:"):
+            continue
+        if line.startswith("PORT:"):
+            port = line.split(":", 1)[1].strip()
+            continue
+        if line.startswith("MODELS:"):
+            blob = line[7:].strip()
+            if blob.startswith("{"):
+                try:
+                    models_payload = json.loads(blob)
+                except Exception:
+                    models_payload = None
+            continue
+        m = re.match(r"^flare_([a-zA-Z0-9_]+)(?:\{([^}]*)\})?\s+([0-9eE.+\-]+)$", line)
+        if not m:
+            continue
+        metric, labels, val_s = m.group(1), m.group(2) or "", m.group(3)
+        val = safe_float(val_s)
+        if val is None:
+            continue
+
+        if metric == "speculative_drafts_total":
+            md = re.search(r'depth="(\d+)"', labels)
+            mo = re.search(r'outcome="([^"]+)"', labels)
+            if md and mo:
+                d_idx = int(md.group(1))
+                entry = spec_depths_raw.setdefault(d_idx, {"offered": 0.0, "accepted": 0.0})
+                if mo.group(1) in ("offered", "accepted"):
+                    entry[mo.group(1)] += val
+            continue
+        if metric == "requests_finished_total":
+            mr = re.search(r'finish_reason="([^"]+)"', labels)
+            if mr and val > 0:
+                finish_reasons[mr.group(1)] = finish_reasons.get(mr.group(1), 0) + int(round(val))
+            continue
+        if metric == "sampling_parameter_clamped_total":
+            mp = re.search(r'parameter="([^"]+)"', labels)
+            if mp and val > 0:
+                clamped_sampling[mp.group(1)] = clamped_sampling.get(mp.group(1), 0) + int(round(val))
+            continue
+        raw_vals[metric] = raw_vals.get(metric, 0.0) + val
+
+    if not raw_vals:
+        return None
+
+    wmeta = workload_meta or {}
+    model_info: Dict[str, Any] = {}
+    if isinstance(models_payload, dict):
+        data_list = models_payload.get("data")
+        if isinstance(data_list, list) and data_list and isinstance(data_list[0], dict):
+            model_info = data_list[0]
+    flare_meta = model_info.get("flare") if isinstance(model_info.get("flare"), dict) else {}
+    arch_meta = model_info.get("architecture") if isinstance(model_info.get("architecture"), dict) else {}
+
+    model_alias = str(model_info.get("id") or wmeta.get("served_model") or "HyperFlare")
+    model_root = str(model_info.get("root") or wmeta.get("core") or "")
+    max_model_len = int(model_info.get("max_model_len") or 0) or None
+    prefill_chunk_size = int(flare_meta.get("prefill_chunk_size") or 0) or None
+    modality = str(arch_meta.get("modality") or "")
+
+    prev = PREV_LLM_RAW.get(node_id)
+    same_engine = bool(prev and prev.get("engine") == "hyperflare")
+    dt = (now_ts - prev["ts"]) if (same_engine and now_ts > prev["ts"]) else 0.0
+
+    def delta(key: str) -> float:
+        if not same_engine:
+            return 0.0
+        cur = raw_vals.get(key, 0.0)
+        old = prev["vals"].get(key, 0.0)
+        return max(0.0, cur - old) if cur >= old else 0.0
+
+    def avg_ms(sum_key: str, cnt_key: str) -> Tuple[Optional[float], str]:
+        ds = delta(sum_key)
+        dc = delta(cnt_key)
+        if dc > 0:
+            return round((ds / dc) * 1000.0, 1), "live"
+        tot_c = raw_vals.get(cnt_key, 0.0)
+        if tot_c > 0:
+            return round((raw_vals.get(sum_key, 0.0) / tot_c) * 1000.0, 1), "session"
+        return None, "none"
+
+    decode_tok_s = round(delta("generated_tokens_total") / dt, 1) if dt >= 1.0 else 0.0
+    decode_1m_tok_s = round(raw_vals.get("generated_tokens_last_minute", 0.0) / 60.0, 1)
+    prefill_tok_s = round(delta("prompt_tokens_total") / dt, 1) if dt >= 1.0 else 0.0
+    prefill_new_kv_tok_s = round(delta("prefill_tokens_total") / dt, 1) if dt >= 1.0 else 0.0
+
+    d_pf_tok = delta("request_prefill_computed_tokens_sum")
+    d_pf_sec = delta("request_prefill_seconds_sum")
+    if d_pf_sec > 0.05 and d_pf_tok > 0:
+        prefill_avg_tok_s: Optional[float] = round(d_pf_tok / d_pf_sec, 1)
+    elif raw_vals.get("request_prefill_seconds_sum", 0.0) > 0.05:
+        prefill_avg_tok_s = round(
+            raw_vals.get("request_prefill_computed_tokens_sum", 0.0) / raw_vals["request_prefill_seconds_sum"], 1
+        )
+    else:
+        prefill_avg_tok_s = None
+
+    ttft_ms, ttft_scope = avg_ms("time_to_first_token_seconds_sum", "time_to_first_token_seconds_count")
+    ttfr_ms, _ = avg_ms("time_to_first_response_seconds_sum", "time_to_first_response_seconds_count")
+    tpot_ms, tpot_scope = avg_ms("time_per_output_token_seconds_sum", "time_per_output_token_seconds_count")
+    itl_ms, _ = avg_ms("inter_token_latency_seconds_sum", "inter_token_latency_seconds_count")
+    queue_ms, _ = avg_ms("request_queue_seconds_sum", "request_queue_seconds_count")
+    e2e_avg_ms, _ = avg_ms("request_e2e_seconds_sum", "request_e2e_seconds_count")
+
+    decode_per_req_tok_s = round(1000.0 / tpot_ms, 1) if (tpot_ms is not None and tpot_ms > 0.1) else None
+
+    d_spec_ns = delta("speculative_gpu_nanoseconds_total")
+    d_spec_emit = delta("speculative_emitted_tokens_total")
+    if d_spec_ns > 1e7 and d_spec_emit > 0:
+        decode_gpu_tok_s: Optional[float] = round(d_spec_emit / (d_spec_ns / 1e9), 1)
+    elif raw_vals.get("speculative_gpu_nanoseconds_total", 0.0) > 1e7:
+        decode_gpu_tok_s = round(
+            raw_vals.get("speculative_emitted_tokens_total", 0.0) / (raw_vals["speculative_gpu_nanoseconds_total"] / 1e9),
+            1,
+        )
+    else:
+        decode_gpu_tok_s = None
+
+    # KV cache breakdown
+    kv_page_tokens = int(raw_vals.get("kv_page_tokens", 128) or 128)
+    kv_total_pages = int(raw_vals.get("total_kv_pages", 0))
+    kv_device_pages = int(raw_vals.get("device_kv_pages", 0))
+    kv_host_pages = int(raw_vals.get("host_kv_pages", 0))
+    kv_pool_tokens = int(raw_vals.get("total_kv_tokens", 0)) or (kv_total_pages * kv_page_tokens)
+    kv_free_tokens = int(raw_vals.get("free_kv_tokens", 0))
+    kv_cached_tokens = int(raw_vals.get("cached_kv_tokens", 0))
+    kv_req_tokens = int(raw_vals.get("request_kv_tokens", 0))
+    kv_res_pages = int(raw_vals.get("reserved_kv_pages", 0))
+    kv_used_tokens = kv_req_tokens + kv_res_pages * kv_page_tokens
+    kv_backing_pages = int(raw_vals.get("snapshot_backing_pages", 0))
+    kv_backing_tokens = kv_backing_pages * kv_page_tokens
+
+    kv_cache_pct = round(raw_vals.get("kv_cache_usage_ratio", 0.0) * 100.0, 1)
+    kv_cached_pct = round((kv_cached_tokens / kv_pool_tokens) * 100.0, 1) if kv_pool_tokens > 0 else 0.0
+    kv_backing_pct = round((kv_backing_tokens / kv_pool_tokens) * 100.0, 1) if kv_pool_tokens > 0 else 0.0
+
+    # Prefix cache hit rates (token reuse + request lookup hit rate)
+    p_tot = raw_vals.get("prompt_tokens_total", 0.0)
+    p_cached = raw_vals.get("prompt_tokens_cached_total", 0.0)
+    cache_hit_total = round((p_cached / p_tot) * 100.0, 1) if p_tot > 0 else None
+    dp_tot = delta("prompt_tokens_total")
+    dp_cached = delta("prompt_tokens_cached_total")
+    cache_hit_live = round((dp_cached / dp_tot) * 100.0, 1) if dp_tot > 0 else cache_hit_total
+
+    c_lookups = raw_vals.get("cache_lookups_total", 0.0)
+    c_hits = raw_vals.get("cache_hits_total", 0.0)
+    cache_req_hit_pct = round((c_hits / c_lookups) * 100.0, 1) if c_lookups > 0 else None
+
+    # Speculative decoding / MTP
+    spec_draft_depth = int(raw_vals.get("speculative_draft_tokens", 0) or wmeta.get("mtp") or 0)
+    d_ver_toks = delta("verification_draft_tokens_total")
+    d_acc_toks = delta("accepted_draft_tokens_total")
+    d_draft_rounds = delta("draft_request_rounds_total")
+    tot_ver_toks = raw_vals.get("verification_draft_tokens_total", 0.0)
+    tot_acc_toks = raw_vals.get("accepted_draft_tokens_total", 0.0)
+    tot_draft_rounds = raw_vals.get("draft_request_rounds_total", 0.0)
+
+    spec_accept_total_pct = round((tot_acc_toks / tot_ver_toks) * 100.0, 1) if tot_ver_toks > 0 else None
+    if d_ver_toks > 0:
+        spec_accept_pct = round((d_acc_toks / d_ver_toks) * 100.0, 1)
+    else:
+        spec_accept_pct = spec_accept_total_pct
+
+    if d_draft_rounds > 0:
+        spec_tok_per_draft = round(d_acc_toks / d_draft_rounds, 2)
+    elif tot_draft_rounds > 0:
+        spec_tok_per_draft = round(tot_acc_toks / tot_draft_rounds, 2)
+    else:
+        spec_tok_per_draft = None
+
+    spec_depths: List[Dict[str, Any]] = []
+    for d_idx in sorted(spec_depths_raw):
+        off = spec_depths_raw[d_idx]["offered"]
+        acc = spec_depths_raw[d_idx]["accepted"]
+        pct = round((acc / off) * 100.0, 1) if off > 0 else 0.0
+        spec_depths.append(
+            {"depth": d_idx, "offered": int(round(off)), "accepted": int(round(acc)), "pct": pct}
+        )
+
+    # NVMe Engram (disk-backed embedding table)
+    engram_out: Optional[Dict[str, Any]] = None
+    eng_gathers = raw_vals.get("engram_gathers_total", 0.0)
+    eng_cap_rows = raw_vals.get("engram_row_cache_capacity_rows", 0.0)
+    if eng_gathers > 0 or eng_cap_rows > 0:
+        eng_hits = raw_vals.get("engram_row_cache_hits_total", 0.0)
+        eng_misses = raw_vals.get("engram_row_cache_misses_total", 0.0)
+        eng_tot = eng_hits + eng_misses
+        eng_hit_pct = round((eng_hits / eng_tot) * 100.0, 1) if eng_tot > 0 else None
+        d_eh = delta("engram_row_cache_hits_total")
+        d_em = delta("engram_row_cache_misses_total")
+        eng_hit_live = round((d_eh / (d_eh + d_em)) * 100.0, 1) if (d_eh + d_em) > 0 else eng_hit_pct
+        eng_res_rows = raw_vals.get("engram_row_cache_resident_rows", 0.0)
+        eng_res_pct = round((eng_res_rows / eng_cap_rows) * 100.0, 1) if eng_cap_rows > 0 else 0.0
+        eng_gather_ns = raw_vals.get("engram_gather_nanoseconds_total", 0.0)
+        eng_avg_gather_ms = round((eng_gather_ns / eng_gathers) / 1e6, 2) if eng_gathers > 0 else None
+        rep_gpu_ns = raw_vals.get("replay_gpu_nanoseconds_total", 0.0)
+        rep_wait_ns = raw_vals.get("replay_readiness_wait_nanoseconds_total", 0.0)
+        gpu_wait_pct = round((rep_wait_ns / rep_gpu_ns) * 100.0, 2) if rep_gpu_ns > 0 else None
+        engram_out = {
+            "hit_pct": eng_hit_pct,
+            "hit_live_pct": eng_hit_live,
+            "resident_rows": int(round(eng_res_rows)),
+            "capacity_rows": int(round(eng_cap_rows)),
+            "resident_pct": eng_res_pct,
+            "cache_bytes": int(round(raw_vals.get("engram_row_cache_bytes", 0.0))),
+            "disk_reads": int(round(raw_vals.get("engram_disk_reads_total", 0.0))),
+            "disk_bytes": int(round(raw_vals.get("engram_disk_bytes_total", 0.0))),
+            "prefetch_rows": int(round(raw_vals.get("engram_prefetch_rows_loaded_total", 0.0))),
+            "prefetch_errors": int(round(raw_vals.get("engram_prefetch_errors_total", 0.0))),
+            "evictions": int(round(raw_vals.get("engram_row_cache_evictions_total", 0.0))),
+            "avg_gather_ms": eng_avg_gather_ms,
+            "gpu_wait_pct": gpu_wait_pct,
+        }
+
+    running = int(round(raw_vals.get("active_requests", 0.0)))
+    free_slots = int(round(raw_vals.get("free_request_slots", 0.0)))
+    retiring_slots = int(round(raw_vals.get("retiring_request_slots", 0.0)))
+    max_concurrency = (
+        int(flare_meta.get("max_concurrency") or 0)
+        or (running + free_slots + retiring_slots)
+        or int(wmeta.get("max_concurrency") or 0)
+    )
+    sleeping = int(round(raw_vals.get("sleeping", 0.0)))
+
+    PREV_LLM_RAW[node_id] = {"ts": now_ts, "vals": raw_vals, "engine": "hyperflare"}
+
+    out: Dict[str, Any] = {
+        "engine": "HyperFlare",
+        "port": port,
+        "model_alias": model_alias,
+        "model_root": model_root,
+        "max_model_len": max_model_len,
+        "prefill_chunk_size": prefill_chunk_size,
+        "modality": modality,
+        "tp_size": wmeta.get("tp"),
+        "deployment": wmeta.get("deployment") or "",
+        "uptime_s": int(round(raw_vals.get("uptime_seconds", 0.0))),
+        "running": running,
+        "waiting": int(round(raw_vals.get("pending_requests", 0.0))),
+        "max_concurrency": max_concurrency,
+        "free_slots": free_slots,
+        "retiring_slots": retiring_slots,
+        "http_inflight": int(round(raw_vals.get("http_inflight_requests", 0.0))),
+        "http_capacity": int(round(raw_vals.get("http_request_capacity", 0.0))),
+        "frontend_workers": int(round(raw_vals.get("frontend_active_workers", 0.0))),
+        "frontend_capacity": int(round(raw_vals.get("frontend_worker_capacity", 0.0))),
+        "kv_cache_pct": kv_cache_pct,
+        "kv_cache_used_tokens": kv_used_tokens,
+        "kv_cache_pool_tokens": kv_pool_tokens or None,
+        "kv_cache_context_tokens": max_model_len,
+        "kv_cache_max_stream_pct": None,
+        "kv_cache_free_tokens": kv_free_tokens,
+        "kv_cache_cached_tokens": kv_cached_tokens,
+        "kv_cache_cached_pct": kv_cached_pct,
+        "kv_cache_backing_tokens": kv_backing_tokens,
+        "kv_cache_backing_pct": kv_backing_pct,
+        "kv_page_tokens": kv_page_tokens,
+        "kv_total_pages": kv_total_pages,
+        "kv_device_pages": kv_device_pages,
+        "kv_host_pages": kv_host_pages,
+        "kv_cached_checkpoints": int(round(raw_vals.get("cached_checkpoints", 0.0))),
+        "kv_snapshot_capacity": int(round(raw_vals.get("snapshot_capacity", 0.0))),
+        "kv_snapshot_publications": int(round(raw_vals.get("snapshot_publications_total", 0.0))),
+        "kv_snapshot_evictions": int(round(raw_vals.get("snapshot_evictions_total", 0.0))),
+        "kv_cached_pages_pinned": int(round(raw_vals.get("cached_kv_pages_pinned", 0.0))),
+        "decode_tok_s": decode_tok_s,
+        "decode_1m_tok_s": decode_1m_tok_s,
+        "decode_per_req_tok_s": decode_per_req_tok_s,
+        "decode_gpu_tok_s": decode_gpu_tok_s,
+        "prefill_tok_s": prefill_tok_s,
+        "prefill_new_kv_tok_s": prefill_new_kv_tok_s,
+        "prefill_avg_tok_s": prefill_avg_tok_s,
+        "cache_hit_live_pct": cache_hit_live,
+        "cache_hit_total_pct": cache_hit_total,
+        "cache_req_hit_pct": cache_req_hit_pct,
+        "cache_req_hits": int(round(c_hits)),
+        "cache_req_lookups": int(round(c_lookups)),
+        "cached_prompt_tokens": int(round(p_cached)),
+        "ttft_ms": ttft_ms,
+        "ttft_scope": ttft_scope,
+        "ttfr_ms": ttfr_ms,
+        "tpot_ms": tpot_ms,
+        "tpot_scope": tpot_scope,
+        "itl_ms": itl_ms,
+        "queue_ms": queue_ms,
+        "e2e_avg_ms": e2e_avg_ms,
+        "spec_draft_depth": spec_draft_depth,
+        "spec_accept_pct": spec_accept_pct,
+        "spec_accept_total_pct": spec_accept_total_pct,
+        "spec_tok_per_draft": spec_tok_per_draft,
+        "spec_rounds": int(round(tot_draft_rounds)),
+        "spec_depths": spec_depths,
+        "engram": engram_out,
+        "total_requests": int(round(raw_vals.get("requests_completed_total", 0.0))),
+        "admitted_requests": int(round(raw_vals.get("requests_admitted_total", 0.0))),
+        "total_prompt_tokens": int(round(p_tot)),
+        "total_prefill_tokens": int(round(raw_vals.get("prefill_tokens_total", 0.0))),
+        "total_gen_tokens": int(round(raw_vals.get("generated_tokens_total", 0.0))),
+        "finish_reasons": finish_reasons,
+        "clamped_sampling": clamped_sampling,
+        "vision_images": int(round(raw_vals.get("input_decoded_images_total", 0.0))),
+        "device_mem_gib": 0.0,
+        "device_mem_peak_gib": 0.0,
+        "pinned_mem_gib": 0.0,
+        "lanes": max_concurrency,
+        "parked": sleeping,
+        "sleeping": bool(sleeping),
+        "parked_requests": int(round(raw_vals.get("parked_requests", 0.0))),
+        "swapped_requests": int(round(raw_vals.get("swapped_requests", 0.0))),
+        "waiting_prompt_tokens": 0,
+        "preemptions": int(round(raw_vals.get("preemptions_total", 0.0))),
+        "requeued": 0,
+        "background_yields": 0,
+        "restore_fallbacks": 0,
+        "lost_cache_tokens": 0,
+        "refusals": int(round(raw_vals.get("admission_rejections_total", 0.0))),
+        "failures": int(round(raw_vals.get("requests_failed_total", 0.0))),
+        "disconnections": int(round(raw_vals.get("requests_cancelled_total", 0.0))),
+        "reasoning_budget_cuts": int(round(raw_vals.get("reasoning_budget_cuts_total", 0.0))),
+    }
+
+    LLM_HISTORY[node_id].append(
+        {
+            "ts": int(now_ts),
+            "decode_tok_s": decode_tok_s,
+            "prefill_tok_s": prefill_tok_s,
+            "kv_cache_pct": kv_cache_pct,
+            "kv_cached_pct": kv_cached_pct,
+            "ttft_ms": ttft_ms,
+            "tpot_ms": tpot_ms,
+            "running": running,
+        }
+    )
+    out["history"] = list(LLM_HISTORY[node_id])
+    return out
+
+
 def parse_vllm_metrics(
     node_id: str,
     lines: List[str],
     now_ts: float,
     kv_cfg: Optional[Dict[str, Any]] = None,
+    workload_meta: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     if not lines:
         return None
+    if any(l.strip() == "ENGINE:hyperflare" or l.strip().startswith("flare_") for l in lines):
+        return parse_flare_metrics(node_id, lines, now_ts, workload_meta=workload_meta)
     port = ""
     raw_vals: Dict[str, float] = {}
     kv_stream_vals: List[float] = []
     model_name = ""
+    engine_label = "vLLM"
     live_status: Optional[Dict[str, Any]] = None
     for line in lines:
         line = line.strip()
@@ -2535,10 +2998,12 @@ def parse_vllm_metrics(
                 except Exception:
                     live_status = None
             continue
-        m = re.match(r"^(?:vllm|tensorfold):([a-zA-Z0-9_]+)(?:\{([^}]*)\})?\s+([0-9eE.+\-]+)$", line)
+        m = re.match(r"^(vllm|tensorfold):([a-zA-Z0-9_]+)(?:\{([^}]*)\})?\s+([0-9eE.+\-]+)$", line)
         if not m:
             continue
-        metric, labels, val_s = m.group(1), m.group(2) or "", m.group(3)
+        prefix, metric, labels, val_s = m.group(1), m.group(2), m.group(3) or "", m.group(4)
+        if prefix == "tensorfold":
+            engine_label = "TensorFold"
         val = safe_float(val_s)
         if val is None:
             continue
@@ -2581,10 +3046,11 @@ def parse_vllm_metrics(
         kv_cache_pct = 0.0
 
     prev = PREV_LLM_RAW.get(node_id)
-    dt = (now_ts - prev["ts"]) if prev and (now_ts > prev["ts"]) else 0.0
+    same_engine = bool(prev and prev.get("engine", engine_label.lower()) == engine_label.lower())
+    dt = (now_ts - prev["ts"]) if (same_engine and now_ts > prev["ts"]) else 0.0
 
     def delta(key: str) -> float:
-        if not prev:
+        if not same_engine:
             return 0.0
         cur = raw_vals.get(key, 0.0)
         old = prev["vals"].get(key, 0.0)
@@ -2671,9 +3137,10 @@ def parse_vllm_metrics(
         e2e_avg_ms = None
 
     GIB = 1024.0 ** 3
-    PREV_LLM_RAW[node_id] = {"ts": now_ts, "vals": raw_vals}
+    PREV_LLM_RAW[node_id] = {"ts": now_ts, "vals": raw_vals, "engine": engine_label.lower()}
 
     out = {
+        "engine": engine_label,
         "port": port,
         "model_alias": model_name,
         "running": int(raw_vals.get("num_requests_running", 0)),
@@ -3202,6 +3669,91 @@ def detect_workloads(
             )
         elif "vllm::" in cmd_l or "vllm-rs" in cmd_l:
             matched_pids.add(p["pid"])
+
+    # 1b. Detect HyperFlare (flare run)
+    for p in procs:
+        if p["pid"] in matched_pids:
+            continue
+        args = p["args"]
+        cmd_l = args.lower()
+        if re.search(r"(?:^|/|\s)flare\s+run(?:\s|$)", cmd_l):
+            matched_pids.add(p["pid"])
+            served = extract_flag_value(args, "--served-model-name") or ""
+            port = extract_flag_value(args, "--port") or ""
+            rank = extract_flag_value(args, "--rank") or ""
+            tp = extract_flag_value(args, "--tensor-parallel") or ""
+            max_conc = extract_flag_value(args, "--max-concurrency") or ""
+            mtp = extract_flag_value(args, "--mtp-draft-tokens") or ""
+            kv_lim = extract_flag_value(args, "--kv-cache-limit") or ""
+            deploy = extract_flag_value(args, "--deployment") or ""
+            emb_store = extract_flag_value(args, "--embedding-table-storage") or ""
+            core_name = ""
+            m_core = re.search(r"(?:^|/|\s)flare\s+run\s+([^\s-][^\s]*)", args)
+            if m_core:
+                cpath = m_core.group(1).strip("'\"").rstrip("/")
+                cparts = [seg for seg in cpath.split("/") if seg]
+                if "models" in cparts:
+                    mi = cparts.index("models")
+                    if mi + 1 < len(cparts):
+                        core_name = cparts[mi + 1]
+                if not core_name and cparts:
+                    core_name = cparts[-2] if (cparts[-1].endswith(".safetensors") and len(cparts) >= 2) else cparts[-1]
+
+            rank_i = int(rank) if rank.isdigit() else None
+            tp_i = int(tp) if tp.isdigit() else None
+            mtp_i = int(mtp) if mtp.isdigit() else None
+            conc_i = int(max_conc) if max_conc.isdigit() else None
+            if served:
+                title = served
+            elif core_name:
+                title = core_name
+            elif rank_i is not None and tp_i and tp_i > 1:
+                title = f"HyperFlare TP{tp_i} Rank {rank_i}"
+            else:
+                title = "HyperFlare Model"
+
+            detail_parts = []
+            if port:
+                detail_parts.append(f"port :{port}")
+            elif rank_i is not None:
+                detail_parts.append(f"rank {rank_i} worker")
+            if tp_i and tp_i > 1:
+                detail_parts.append(f"TP{tp_i}")
+            if mtp_i and mtp_i > 0:
+                detail_parts.append(f"MTP-{mtp_i}")
+            if conc_i:
+                detail_parts.append(f"conc {conc_i}")
+            if emb_store:
+                detail_parts.append(f"engram:{emb_store}")
+            if core_name and core_name != title:
+                detail_parts.append(core_name)
+
+            fp_key = served or deploy or f"rank{rank or '0'}"
+            add_workload(
+                {
+                    "fingerprint": f"{node_id}:llm:hyperflare:{rank or '0'}:{fp_key}",
+                    "category": "llm",
+                    "engine": "HyperFlare",
+                    "title": title,
+                    "detail": " · ".join(detail_parts) or "HyperFlare inference engine",
+                    "gpu_mem_mib": round(gpu_apps.get(p["pid"], 0.0), 1),
+                    "ram_mib": round(p["rss_mib"], 1),
+                    "elapsed": p["etime"],
+                    "pid": p["pid"],
+                    "meta": {
+                        "rank": rank_i,
+                        "tp": tp_i,
+                        "port": port,
+                        "mtp": mtp_i,
+                        "max_concurrency": conc_i,
+                        "kv_cache_limit": int(kv_lim) if kv_lim.isdigit() else None,
+                        "deployment": deploy,
+                        "embedding_storage": emb_store,
+                        "core": core_name,
+                        "served_model": served,
+                    },
+                }
+            )
 
     # 2. Detect TensorFold / SGLang / TensorRT-LLM / llama.cpp / Ollama
     for p in procs:
@@ -4136,8 +4688,14 @@ def poll_node(node: Dict[str, Any]) -> Dict[str, Any]:
             v = safe_float(line.split("=", 1)[1])
             if v is not None and v > 0:
                 kv_cfg["pool_tokens"] = int(v)
-    has_local_llm = any(w["category"] == "llm" for w in result["workloads"])
-    result["llm_metrics"] = parse_vllm_metrics(node["id"], sec.get("VLLM_METRICS", []), now_f, kv_cfg) if has_local_llm else None
+    llm_workloads = [w for w in result["workloads"] if w["category"] == "llm"]
+    has_local_llm = bool(llm_workloads)
+    primary_llm_meta = next((w.get("meta") for w in llm_workloads if isinstance(w.get("meta"), dict)), None)
+    result["llm_metrics"] = (
+        parse_vllm_metrics(node["id"], sec.get("VLLM_METRICS", []), now_f, kv_cfg, workload_meta=primary_llm_meta)
+        if has_local_llm
+        else None
+    )
     vw = parse_video_workflow(sec.get("STUDIO_JOBS", []), sec.get("COMFY_INSTANCES", []), gpu_apps)
     result["video_workflow"] = vw
 
@@ -5087,14 +5645,17 @@ def persist_poll_results(results: List[Dict[str, Any]]) -> None:
     with conn:
         for r in results:
             cx7 = r.get("cx7") or {}
+            lm = r.get("llm_metrics") or {}
             conn.execute(
                 """
                 INSERT INTO samples (
                     ts, node_id, online, gpu_temp, gpu_util, gpu_power, gpu_clock,
                     gpu_mem_mib, cpu_temp, cpu_pct, load_1m, mem_total_mib, mem_used_mib,
                     mem_avail_mib, swap_used_mib, disk_used_pct,
-                    cx7_rx_bps, cx7_tx_bps, cx7_rx_bytes, cx7_tx_bytes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    cx7_rx_bps, cx7_tx_bps, cx7_rx_bytes, cx7_tx_bytes,
+                    llm_decode_tok_s, llm_prefill_tok_s, llm_ttft_ms, llm_tpot_ms,
+                    llm_kv_pct, llm_kv_cached_pct, llm_running
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     r["ts"],
@@ -5117,6 +5678,13 @@ def persist_poll_results(results: List[Dict[str, Any]]) -> None:
                     cx7.get("tx_bps"),
                     cx7.get("rx_bytes"),
                     cx7.get("tx_bytes"),
+                    lm.get("decode_tok_s"),
+                    lm.get("prefill_tok_s"),
+                    lm.get("ttft_ms"),
+                    lm.get("tpot_ms") if lm.get("tpot_ms") is not None else lm.get("itl_ms"),
+                    lm.get("kv_cache_pct"),
+                    lm.get("kv_cache_cached_pct"),
+                    lm.get("running"),
                 ),
             )
 
@@ -7322,7 +7890,9 @@ class SparkMonitorHandler(BaseHTTPRequestHandler):
                     """
                     SELECT ts, online, gpu_temp, gpu_util, gpu_power, gpu_mem_mib,
                            cpu_temp, cpu_pct, load_1m, mem_total_mib, mem_used_mib,
-                           cx7_rx_bps, cx7_tx_bps, cx7_rx_bytes, cx7_tx_bytes
+                           cx7_rx_bps, cx7_tx_bps, cx7_rx_bytes, cx7_tx_bytes,
+                           llm_decode_tok_s, llm_prefill_tok_s, llm_ttft_ms, llm_tpot_ms,
+                           llm_kv_pct, llm_kv_cached_pct, llm_running
                     FROM samples
                     WHERE node_id = ? AND ts >= ?
                     ORDER BY ts ASC
@@ -7755,9 +8325,52 @@ def _seed_fitq_history_from_db() -> None:
         sys.stderr.flush()
 
 
+def _seed_llm_history_from_db() -> None:
+    """Seed in-memory 30m LLM_HISTORY deques from existing SQLite samples on startup."""
+    try:
+        cutoff = int(time.time()) - 1800
+        conn = get_db()
+        try:
+            rows = conn.execute(
+                "SELECT ts, node_id, llm_decode_tok_s, llm_prefill_tok_s, llm_ttft_ms, "
+                "llm_tpot_ms, llm_kv_pct, llm_kv_cached_pct, llm_running "
+                "FROM samples WHERE ts >= ? AND llm_decode_tok_s IS NOT NULL ORDER BY ts ASC",
+                (cutoff,),
+            ).fetchall()
+        finally:
+            conn.close()
+        seeded = 0
+        with STATE_LOCK:
+            for r in rows:
+                nid = r["node_id"]
+                dq = LLM_HISTORY.get(nid)
+                if dq is None:
+                    continue
+                dq.append(
+                    {
+                        "ts": int(r["ts"]),
+                        "decode_tok_s": float(r["llm_decode_tok_s"] or 0.0),
+                        "prefill_tok_s": float(r["llm_prefill_tok_s"] or 0.0),
+                        "kv_cache_pct": float(r["llm_kv_pct"] or 0.0),
+                        "kv_cached_pct": float(r["llm_kv_cached_pct"] or 0.0),
+                        "ttft_ms": float(r["llm_ttft_ms"]) if r["llm_ttft_ms"] is not None else None,
+                        "tpot_ms": float(r["llm_tpot_ms"]) if r["llm_tpot_ms"] is not None else None,
+                        "running": int(r["llm_running"] or 0),
+                    }
+                )
+                seeded += 1
+        if seeded:
+            sys.stdout.write(f"[spark-monitor] seeded LLM_HISTORY with {seeded} samples from monitor.db\n")
+            sys.stdout.flush()
+    except Exception as exc:
+        sys.stderr.write(f"[spark-monitor] LLM_HISTORY seed skipped: {exc}\n")
+        sys.stderr.flush()
+
+
 def main() -> None:
     init_db()
     _seed_fitq_history_from_db()
+    _seed_llm_history_from_db()
     stop_event = threading.Event()
 
     poller_thread = threading.Thread(target=poller_loop, args=(stop_event,), daemon=True)

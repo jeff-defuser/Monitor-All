@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Version-v1.7.1-goldenrod.svg" alt="Version: v1.7.1">
+  <img src="https://img.shields.io/badge/Version-v1.8-goldenrod.svg" alt="Version: v1.8">
   <img src="https://img.shields.io/badge/Runtime-Python%203.8%2B%20Stdlib%20%2B%20SQLite3-3776AB.svg" alt="Runtime: Python 3.8+ Stdlib + SQLite3">
   <img src="https://img.shields.io/badge/Hardware-NVIDIA%20DGX%20Spark%20(GB10)%20%2B%20VPS-76B900.svg" alt="Hardware: NVIDIA DGX Spark GB10 + VPS">
 </p>
