@@ -2683,8 +2683,9 @@
         <div class="next-body">
           <div class="mode-top-row">
             <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-              <button class="sm" id="mode-btn-dsv41-tf" onclick="setMode('dsv41-tf')">Two Sparks · DeepSeek V4.1 (TP=2)</button>
-              <button class="sm" id="mode-btn-qwen4" onclick="setMode('qwen4')">One Spark · Qwen4-35B (ASUS)</button>
+              <button class="sm" id="mode-btn-dsv41-tf" onclick="setMode('dsv41-tf')">Two Sparks · TensorFold DeepSeek V4.1</button>
+              <button class="sm" id="mode-btn-qwen4" onclick="setMode('qwen4')">One Spark · Qwen4 35B</button>
+              <button class="sm" id="mode-btn-dsv41-hf" onclick="setMode('dsv41-hf')">Two Sparks · HyperFlare DeepSeek V4.1</button>
               <span class="engine-pills" id="engine-idle-pills"></span>
             </div>
             <div class="ablit-row">
@@ -4086,7 +4087,7 @@ function renderClusterDiagram(nodes) {
   const sp2 = nodes.find(n => n.id === 'sp2'); // ASUS (left, aligns with ASUS node card)
   const sp1 = nodes.find(n => n.id === 'sp1'); // MSI (right, aligns with MSI node card)
   const mode = (clusterModeCache && clusterModeCache.current) || 'idle';
-  const tp2Active = mode === 'dsv41-tf';
+  const tp2Active = mode === 'dsv41-tf' || mode === 'dsv41-hf';
   const soloActive = mode === 'qwen4';
   const liveTopo = mode === 'idle' ? detectLiveLlmTopology(nodes) : null;
   const effRoles = (clusterRolesCache && Object.keys(clusterRolesCache).length)
@@ -4097,7 +4098,13 @@ function renderClusterDiagram(nodes) {
   if (modeSub) {
     const busyList = nodes.filter(n => (n.workloads || []).some(w => w.category !== 'llm')).map(n => n.name.replace(' Spark', ''));
     let txt = 'Serving: ' + modeLabel(mode);
-    if (liveTopo) {
+    if (mode === 'dsv41-hf') {
+      const hfHead = nodes.find(n => n.id === 'sp1' && n.llm_metrics);
+      const modelName = (hfHead && hfHead.llm_metrics && hfHead.llm_metrics.model_alias) || 'DeepSeek-V4.1-Flash-1214';
+      const headShort = sp1 ? sp1.name.replace(' Spark', '') : 'MSI';
+      const workerShort = sp2 ? sp2.name.replace(' Spark', '') : 'ASUS';
+      txt = `Serving: HyperFlare TP=2 · ${modelName} (${headShort} rank 0 :${privacyMode ? '••••' : '8000'} + ${workerShort} rank 1)`;
+    } else if (liveTopo) {
       const headShort = liveTopo.headNode.name.replace(' Spark', '');
       const portTxt = liveTopo.port ? ` :${privacyMode ? '••••' : liveTopo.port}` : '';
       const tpTxt = liveTopo.tp > 1 ? ` TP=${liveTopo.tp}` : '';
@@ -4148,40 +4155,57 @@ function renderClusterDiagram(nodes) {
     `;
   };
 
-  const linkLabel = tp2Active
-    ? 'TP=2 · TENSORFOLD'
-    : (soloActive
-      ? 'SOLO ON ASUS'
-      : (liveTopo && liveTopo.tp > 1
-        ? `TP=${liveTopo.tp} · ${liveTopo.engine.toUpperCase()}`
-        : (upCount > 0 ? `${upCount}× ${spdLabel} CX7` : 'CX7 OFFLINE')));
+  const linkLabel = mode === 'dsv41-hf'
+    ? 'TP=2 · HYPERFLARE'
+    : (mode === 'dsv41-tf'
+      ? 'TP=2 · TENSORFOLD'
+      : (soloActive
+        ? 'SOLO ON ASUS'
+        : (liveTopo && liveTopo.tp > 1
+          ? `TP=${liveTopo.tp} · ${liveTopo.engine.toUpperCase()}`
+          : (upCount > 0 ? `${upCount}× ${spdLabel} CX7` : 'CX7 OFFLINE'))));
   const pkTxt = cx7WindowPeakBps != null && cx7WindowPeakBps > 0 ? ` · pk ${fmtByteRate(cx7WindowPeakBps)}` : '';
   const m2aTxt = m2aBps != null ? fmtByteRate(m2aBps) : '—';
   const a2mTxt = a2mBps != null ? fmtByteRate(a2mBps) : '—';
   const m2aClr = m2aActive ? '#0b804e' : (upCount > 0 ? 'var(--green)' : 'var(--bevel-lo)');
   const a2mClr = a2mActive ? '#1a49c9' : (upCount > 0 ? 'var(--blue)' : 'var(--bevel-lo)');
 
+  const headId = (clusterModeCache && clusterModeCache.head_node) || 'sp2';
+  const msiOnLeft = headId === 'sp1';
+  const leftNode = msiOnLeft ? sp1 : sp2;
+  const rightNode = msiOnLeft ? sp2 : sp1;
+  const leftFallbackName = msiOnLeft ? 'MSI Spark' : 'ASUS Spark';
+  const rightFallbackName = msiOnLeft ? 'ASUS Spark' : 'MSI Spark';
+  const leftFallbackRole = msiOnLeft ? 'HEAD · RANK 0' : 'HEAD / SOLO';
+  const rightFallbackRole = msiOnLeft ? 'WORKER · RANK 1' : 'WORKER / MEDIA';
+  const topLbl = msiOnLeft ? `ASUS→MSI ${a2mTxt}` : `MSI→ASUS ${m2aTxt}`;
+  const botLbl = msiOnLeft ? `MSI→ASUS ${m2aTxt}` : `ASUS→MSI ${a2mTxt}`;
+  const topActive = msiOnLeft ? a2mActive : m2aActive;
+  const botActive = msiOnLeft ? m2aActive : a2mActive;
+  const topClr = msiOnLeft ? a2mClr : m2aClr;
+  const botClr = msiOnLeft ? m2aClr : a2mClr;
+
   strip.innerHTML = `
-    ${mkEndpoint(sp2, 'ASUS Spark', 'HEAD / SOLO')}
+    ${mkEndpoint(leftNode, leftFallbackName, leftFallbackRole)}
     <div class="cl-conduit">
       <svg class="cl-conduit-svg" viewBox="0 0 420 50" aria-label="CX7 bidirectional interconnect">
-        <!-- Top pipe: MSI (right) -> ASUS (left) -->
-        <line x1="12" y1="9.5" x2="412" y2="9.5" stroke="${m2aClr}" stroke-width="${m2aActive ? 2.6 : 1.4}" opacity="${m2aActive ? 1 : 0.55}" class="${m2aActive ? 'flow-anim-rev' : ''}" />
-        <polygon points="14,5.5 4,9.5 14,13.5" fill="${m2aClr}" />
-        <rect x="134" y="1" width="152" height="16" fill="var(--well)" stroke="${m2aActive ? '#0b804e' : 'var(--line)'}" stroke-width="0.9" />
-        <text x="210" y="12" text-anchor="middle" fill="#0b804e" font-family="var(--mono)" font-size="9.2" font-weight="700">← MSI→ASUS ${esc(m2aTxt)}</text>
+        <!-- Top pipe: right -> left -->
+        <line x1="12" y1="9.5" x2="412" y2="9.5" stroke="${topClr}" stroke-width="${topActive ? 2.6 : 1.4}" opacity="${topActive ? 1 : 0.55}" class="${topActive ? 'flow-anim-rev' : ''}" />
+        <polygon points="14,5.5 4,9.5 14,13.5" fill="${topClr}" />
+        <rect x="128" y="1" width="164" height="16" fill="var(--well)" stroke="${topActive ? topClr : 'var(--line)'}" stroke-width="0.9" />
+        <text x="210" y="12" text-anchor="middle" fill="${topClr}" font-family="var(--mono)" font-size="9.2" font-weight="700">← ${esc(topLbl)}</text>
 
         <!-- Center link capacity & peak -->
         <text x="210" y="28.5" text-anchor="middle" fill="var(--text-3)" font-family="var(--mono)" font-size="8.4" font-weight="700">${esc(linkLabel + pkTxt)}</text>
 
-        <!-- Bottom pipe: ASUS (left) -> MSI (right) -->
-        <line x1="8" y1="40.5" x2="408" y2="40.5" stroke="${a2mClr}" stroke-width="${a2mActive ? 2.6 : 1.4}" opacity="${a2mActive ? 1 : 0.55}" class="${a2mActive ? 'flow-anim' : ''}" />
-        <polygon points="406,36.5 416,40.5 406,44.5" fill="${a2mClr}" />
-        <rect x="134" y="33" width="152" height="16" fill="var(--well)" stroke="${a2mActive ? '#1a49c9' : 'var(--line)'}" stroke-width="0.9" />
-        <text x="210" y="44" text-anchor="middle" fill="#1a49c9" font-family="var(--mono)" font-size="9.2" font-weight="700">ASUS→MSI ${esc(a2mTxt)} →</text>
+        <!-- Bottom pipe: left -> right -->
+        <line x1="8" y1="40.5" x2="408" y2="40.5" stroke="${botClr}" stroke-width="${botActive ? 2.6 : 1.4}" opacity="${botActive ? 1 : 0.55}" class="${botActive ? 'flow-anim' : ''}" />
+        <polygon points="406,36.5 416,40.5 406,44.5" fill="${botClr}" />
+        <rect x="128" y="33" width="164" height="16" fill="var(--well)" stroke="${botActive ? botClr : 'var(--line)'}" stroke-width="0.9" />
+        <text x="210" y="44" text-anchor="middle" fill="${botClr}" font-family="var(--mono)" font-size="9.2" font-weight="700">${esc(botLbl)} →</text>
       </svg>
     </div>
-    ${mkEndpoint(sp1, 'MSI Spark', 'WORKER / MEDIA')}
+    ${mkEndpoint(rightNode, rightFallbackName, rightFallbackRole)}
   `;
 }
 
@@ -4335,8 +4359,10 @@ function renderCx7CardInto(nodes, pfx) {
     const ipPair = privacyMode ? '10.x.x.x' : (i.ip && peer && peer.ip ? `${i.ip} ⇄ ${peer.ip}` : (i.ip || ''));
     const tx = i.tx_bps != null ? fmtByteRate(i.tx_bps) : '—';
     const rx = i.rx_bps != null ? fmtByteRate(i.rx_bps) : '—';
+    const isRoce = (c1 && c1.source === 'roce') || (c2 && c2.source === 'roce');
     const arrowDir = (c1 && c1.ifaces === srcIfaces) ? `→ ${tx} · ← ${rx}` : `→ ${rx} · ← ${tx}`;
-    return `<span class="cx7-port-pill ${up ? '' : 'down'}"><span class="cx7-port-dot ${up ? 'up' : ''}"></span><strong>${esc(i.name)}</strong><span>${esc(spd)}</span>${ipPair ? `<span>${esc(ipPair)}</span>` : ''}${up ? `<span style="color:var(--text);margin-left:auto;">${esc(arrowDir)}</span>` : ''}</span>`;
+    const rateTxt = isRoce ? 'RoCE (agg above)' : arrowDir;
+    return `<span class="cx7-port-pill ${up ? '' : 'down'}"><span class="cx7-port-dot ${up ? 'up' : ''}"></span><strong>${esc(i.name)}</strong><span>${esc(spd)}</span>${ipPair ? `<span>${esc(ipPair)}</span>` : ''}${up ? `<span style="color:var(--text${isRoce ? '-3' : ''});margin-left:auto;">${esc(rateTxt)}</span>` : ''}</span>`;
   }).join('') || `<span class="cx7-port-pill down">No CX7 interfaces reported yet</span>`;
 }
 
@@ -6201,9 +6227,11 @@ document.querySelectorAll('.modal-backdrop').forEach(el => {
 });
 
 // --- Cluster Mode Switching ---
+const CLUSTER_MODE_IDS = ['dsv41-tf', 'qwen4', 'dsv41-hf'];
 const MODE_LABELS = {
-  'dsv41-tf': 'Two Sparks · DeepSeek V4.1 Flash (TensorFold TP=2)',
-  'qwen4': 'One Spark · Qwen4-35B-A3B (solo on ASUS :18301)',
+  'dsv41-tf': 'Two Sparks · TensorFold DeepSeek V4.1',
+  'qwen4': 'One Spark · Qwen4 35B',
+  'dsv41-hf': 'Two Sparks · HyperFlare DeepSeek V4.1',
   'mixed': 'Mixed / inconsistent state',
   'idle': 'Idle — no serving engine running',
 };
@@ -6211,19 +6239,21 @@ let modePolling = false;
 function modeLabel(mode) { return MODE_LABELS[mode] || 'Unknown'; }
 function updateSwitchControls() {
   const locked = modeSwitching || ablitSwitching;
-  ['dsv41-tf', 'qwen4'].forEach(m => {
+  CLUSTER_MODE_IDS.forEach(m => {
     const b = document.getElementById('mode-btn-' + m);
     if (b) b.disabled = locked;
   });
   const ab = document.getElementById('ablit-btn');
-  if (ab) ab.disabled = locked || !ablitCache.supported;
+  const activeMode = (ablitCache && ablitCache.mode) || (clusterModeCache && clusterModeCache.current) || 'idle';
+  const canToggleAblit = !!ablitCache.supported && (activeMode === 'dsv41-tf' || activeMode === 'idle');
+  if (ab) ab.disabled = locked || !canToggleAblit;
 }
 function renderMode(d) {
   clusterModeCache = d || clusterModeCache;
   clusterRolesCache = (d && d.roles) || {};
   const sw = d.switching || {};
   modeSwitching = !!sw.running;
-  ['dsv41-tf', 'qwen4'].forEach(m => {
+  CLUSTER_MODE_IDS.forEach(m => {
     const b = document.getElementById('mode-btn-' + m);
     if (b) b.classList.toggle('primary', d.current === m);
   });
@@ -6266,8 +6296,9 @@ function pollModeWhileSwitching() {
 }
 async function setMode(mode) {
   const names = {
-    'dsv41-tf': 'TWO SPARKS mode — DeepSeek V4.1 Flash, TensorFold TP=2 (ASUS rank0 :18402 + MSI rank1/vision)',
-    'qwen4': 'ONE SPARK mode — Qwen4-35B-A3B solo on ASUS :18301, MSI drained',
+    'dsv41-tf': 'TWO SPARKS mode — TensorFold DeepSeek V4.1 (ASUS rank 0 :18402 + MSI rank 1/vision)',
+    'qwen4': 'ONE SPARK mode — Qwen4 35B solo on ASUS :18301, MSI drained',
+    'dsv41-hf': 'TWO SPARKS mode — HyperFlare DeepSeek V4.1 (MSI rank 0 :8000 + ASUS rank 1, fwd :18402)',
   };
   if (!confirm('Switch to ' + names[mode] + '?\n\nRunning engines on the Sparks will be stopped first. The new engine takes several minutes to load. Continue?')) return;
   modeSwitching = true;
@@ -6288,17 +6319,41 @@ function renderAblit(d) {
   ablitSwitching = !!sw.running;
   const st = document.getElementById('ablit-state');
   const btn = document.getElementById('ablit-btn');
-  const configuredOn = !!d.enabled;
+  const activeMode = d.mode || (clusterModeCache && clusterModeCache.current) || 'idle';
+  const presetOn = d.preset_enabled != null ? !!d.preset_enabled : !!d.enabled;
+  const runtimeOn = !!d.enabled;
   const mixed = !!(d.supported && d.mixed);
-  let label = 'UNAVAILABLE', cls = 'mixed';
-  if (!d.supported) { label = 'UNAVAILABLE'; cls = 'mixed'; }
-  else if (ablitSwitching) { label = sw.enabled ? 'SWITCHING ON…' : 'SWITCHING OFF…'; cls = 'mixed'; }
-  else if (d.pending_restart) { label = 'RESTART PENDING'; cls = 'mixed'; }
-  else if (mixed) { label = 'MIXED'; cls = 'mixed'; }
-  else if (configuredOn) { label = 'ON'; cls = 'on'; }
-  else { label = 'OFF'; cls = 'off'; }
-  if (st) { st.textContent = label; st.className = 'ablit-state ' + cls; }
-  if (btn) btn.textContent = configuredOn ? 'Turn OFF' : 'Turn ON';
+  let label = 'UNAVAILABLE', cls = 'mixed', tip = d.reason || '';
+  if (!d.supported) {
+    label = 'UNAVAILABLE'; cls = 'mixed';
+  } else if (ablitSwitching) {
+    label = sw.enabled ? 'SWITCHING ON…' : 'SWITCHING OFF…'; cls = 'mixed';
+  } else if (activeMode === 'dsv41-hf') {
+    label = 'OFF'; cls = 'off';
+    tip = `Not applied on HyperFlare (no runtime abliteration). TensorFold preset: ${presetOn ? 'ON' : 'OFF'}.`;
+  } else if (activeMode === 'qwen4') {
+    label = 'N/A'; cls = 'mixed';
+    tip = `Qwen4-35B uses separate uncensored weights. TensorFold preset: ${presetOn ? 'ON' : 'OFF'}.`;
+  } else if (activeMode === 'dsv41-tf') {
+    if (d.pending_restart) { label = 'RESTART PENDING'; cls = 'mixed'; }
+    else if (mixed) { label = 'MIXED'; cls = 'mixed'; }
+    else if (runtimeOn) { label = 'ON'; cls = 'on'; }
+    else { label = 'OFF'; cls = 'off'; }
+  } else {
+    if (mixed) { label = 'MIXED'; cls = 'mixed'; }
+    else { label = presetOn ? 'TF: ON' : 'TF: OFF'; cls = presetOn ? 'mixed' : 'off'; }
+    tip = 'No TensorFold engine running; showing saved TensorFold preset.';
+  }
+  if (st) { st.textContent = label; st.className = 'ablit-state ' + cls; st.title = tip; }
+  if (btn) {
+    if (activeMode === 'dsv41-hf' || activeMode === 'qwen4') {
+      btn.textContent = 'TF only';
+      btn.title = tip;
+    } else {
+      btn.textContent = (activeMode === 'dsv41-tf' ? runtimeOn : presetOn) ? 'Turn OFF' : 'Turn ON';
+      btn.title = activeMode === 'dsv41-tf' ? 'Toggle TensorFold runtime abliteration (restarts TP=2)' : 'Set saved TensorFold abliteration preset for next start';
+    }
+  }
   updateSwitchControls();
   const prog = document.getElementById('ablit-progress');
   if (prog) {
@@ -6336,8 +6391,13 @@ function pollAblitWhileSwitching() {
 async function toggleAbliteration() {
   const d = ablitCache || {};
   if (!d.supported) { alert('Abliteration control is unavailable (unit files not found).'); return; }
-  const target = !d.enabled;
   const activeMode = (clusterModeCache && clusterModeCache.current) || d.mode;
+  if (activeMode === 'dsv41-hf' || activeMode === 'qwen4') {
+    alert(d.reason || 'Runtime abliteration toggle only applies to TensorFold DeepSeek V4.1.');
+    return;
+  }
+  const curVal = activeMode === 'dsv41-tf' ? !!d.enabled : (d.preset_enabled != null ? !!d.preset_enabled : !!d.enabled);
+  const target = !curVal;
   let msg = target ? 'Turn abliteration ON for DeepSeek V4.1 Flash 1214?' : 'Turn abliteration OFF for DeepSeek V4.1 Flash 1214?';
   if (activeMode === 'dsv41-tf') msg += '\n\nThis restarts the TensorFold TP=2 engine on both Sparks (ASUS head rank 0 + MSI worker rank 1). The model needs about 2–3 minutes to reload, and requests will fail during the reload.';
   else msg += '\n\nDeepSeek is not currently running. This updates the systemd unit setting on both Sparks for the next start.';
@@ -8205,7 +8265,7 @@ function renderFitqSummary(d) {
       <div class="fitq-kv-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-top:0;">
         <div class="fitq-kv"><div class="k">Width Map</div><div class="v">${mg.width_map_exists ? fmtBytesGiB(mg.width_map_bytes) : 'Pending'}</div></div>
         <div class="fitq-kv"><div class="k">Predicted BPW / Size</div><div class="v">${pm.predicted_bpw != null ? pm.predicted_bpw : '—'}${pm.predicted_gb != null ? ' · ' + Number(pm.predicted_gb).toFixed(1) + ' GB' : ''}</div></div>
-        <div class="fitq-kv"><div class="k">Native TP / H_out</div><div class="v">${pm.native_tp ? JSON.stringify(pm.native_tp) : '—'} · ${mg.hout_merged_exists ? 'Ready' : 'Pending'}</div></div>
+        <div class="fitq-kv"><div class="k">Native TP / H_out</div><div class="v">${pm.native_tp ? JSON.stringify(pm.native_tp) : '—'} · ${mg.hout_merged_exists ? 'Ready' : (pipe.p3_done ? 'Archived' : 'Pending')}</div></div>
         <div class="fitq-kv"><div class="k">Output Shards</div><div class="v">${p4.shards || 0} (${fmtBytesGiB(p4.bytes)})</div></div>
       </div>
       <div style="margin-top:8px;font-family:var(--mono);font-size:11px;">${evalHtml}</div>

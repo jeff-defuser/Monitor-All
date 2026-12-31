@@ -2310,6 +2310,16 @@ REMOTE_PROBE_CMD = (
     "ip4=$(ip -4 -o addr show dev \"$i\" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1); "
     "echo \"$i $os $spd $rx $tx ${ip4:--}\"; "
     "done; "
+    "for ib in /sys/class/infiniband/roce*/ports/1; do "
+    "[ -d \"$ib/counters\" ] || continue; "
+    "st=$(cat \"$ib/state\" 2>/dev/null || echo ''); "
+    "case \"$st\" in *ACTIVE*) ;; *) continue ;; esac; "
+    "dev=$(dirname \"$(dirname \"$ib\")\"); "
+    "guid=$(cat \"$dev/sys_image_guid\" 2>/dev/null || basename \"$dev\"); "
+    "irx=$(cat \"$ib/counters/port_rcv_data\" 2>/dev/null || echo 0); "
+    "itx=$(cat \"$ib/counters/port_xmit_data\" 2>/dev/null || echo 0); "
+    "echo \"IB $guid $irx $itx\"; "
+    "done; "
     "echo '===FITQ_PROC==='; "
     f"python3 -c 'import base64; exec(base64.b64decode(\"{FITQ_PROC_B64}\"))' 2>/dev/null || true; "
     "echo '===FITQ_WORK==='; "
@@ -2326,6 +2336,7 @@ LLM_HISTORY: Dict[str, Deque[Dict[str, Any]]] = {
 NODE_PATH_STATE: Dict[str, Dict[str, Any]] = {}
 NODE_CPU_PREV: Dict[str, Dict[str, Any]] = {}
 NODE_CX7_PREV: Dict[str, Dict[str, Any]] = {}
+NODE_IB_PREV: Dict[str, Dict[str, Any]] = {}
 LAST_POLL_TS: float = 0.0
 LAST_POLL_DURATION_MS: int = 0
 POLL_IN_PROGRESS = False
@@ -2351,28 +2362,65 @@ FITQ_HISTORY: Deque[Dict[str, Any]] = collections.deque(maxlen=4320)  # 72h @ 60
 FITQ_LAST_UPDATE_TS: float = 0.0
 FITQ_CACHE: Dict[str, Any] = {"ts": 0.0, "raw": b"", "gz": b"", "etag": ""}
 
-# --- Cluster mode switching (systemd user services on the Sparks) ---
-CLUSTER_MODE_HEAD_NODE = "sp2"    # ASUS Spark: rank 0 / API host (dsv41 :18402, qwen4 :18301)
-CLUSTER_MODE_WORKER_NODE = "sp1"  # MSI Spark: rank 1 + vision sidecar
+# --- Cluster mode switching (systemd user services + HyperFlare Orbit on the Sparks) ---
+CLUSTER_MODE_HEAD_NODE = "sp2"    # Default for TensorFold/Qwen4: Spark Node 2 (rank 0 / API host)
+CLUSTER_MODE_WORKER_NODE = "sp1"  # Default for TensorFold: Spark Node 1 (rank 1 + vision sidecar)
+HF_CFG: Dict[str, Any] = CFG.get("hyperflare") if isinstance(CFG.get("hyperflare"), dict) else {}
+HYPERFLARE_CLUSTER = str(HF_CFG.get("cluster", "sparks"))
+HYPERFLARE_GROUP_NAME = str(HF_CFG.get("group_name", "dsv41-hyperflare"))
+HYPERFLARE_CORE_ROOT = str(HF_CFG.get("core_root", "$HOME/.cache/flare/cores/models"))
+HYPERFLARE_DEPLOYMENT = str(HF_CFG.get("deployment", "gb10-tp2-cluster"))
+HYPERFLARE_PORT = int(HF_CFG.get("port", 8000))
+HYPERFLARE_SERVED_MODEL = str(HF_CFG.get("served_model_name", "DeepSeek-V4.1-Flash-1214"))
+HYPERFLARE_KV_LIMIT = str(HF_CFG.get("kv_cache_limit", "2097152"))
+HYPERFLARE_MEM_LIMIT = str(HF_CFG.get("memory_limit", "-6GiB"))
+HYPERFLARE_MAX_CONC = int(HF_CFG.get("max_concurrency", 6))
+HYPERFLARE_MTP_DRAFTS = int(HF_CFG.get("mtp_draft_tokens", 7))
+HYPERFLARE_EMBED_STORAGE = str(HF_CFG.get("embedding_table_storage", "disk"))
+HYPERFLARE_TRANSFER_STREAMS = int(HF_CFG.get("transfer_streams", 8))
+HYPERFLARE_FWD_UNIT = str(HF_CFG.get("lan_fwd_unit", "hyperflare-lan-fwd.service"))
 CLUSTER_MODES: Dict[str, Dict[str, Any]] = {
     "dsv41-tf": {
-        "label": "Two Sparks · DeepSeek V4.1 Flash (TensorFold TP=2)",
+        "label": "Two Sparks · TensorFold DeepSeek V4.1",
+        "head_node": "sp2",
+        "worker_node": "sp1",
         "head": "dsv41-tf-rank0.service",
         "worker": "dsv41-tf-rank1.service",
     },
     "qwen4": {
-        "label": "One Spark · Qwen4-35B-A3B (solo on ASUS :18301)",
+        "label": "One Spark · Qwen4 35B",
+        "head_node": "sp2",
+        "worker_node": "sp1",
         "head": "qwen4-35b-fp8.service",
         "worker": "",
+    },
+    "dsv41-hf": {
+        "label": "Two Sparks · HyperFlare DeepSeek V4.1",
+        "head_node": "sp1",
+        "worker_node": "sp2",
+        "head": "",
+        "worker": "",
+        "engine": "hyperflare",
     },
 }
 CLUSTER_MODE_STOP_UNITS: Dict[str, List[str]] = {
     "sp1": ["dsv41-tf-rank1.service", "dsv41-surgical-v3-rank1.service"],
-    "sp2": ["dsv41-tf-rank0.service", "dsv41-surgical-v3-rank0.service", "qwen4-35b-fp8.service"],
+    "sp2": [
+        "dsv41-tf-rank0.service",
+        "dsv41-surgical-v3-rank0.service",
+        "qwen4-35b-fp8.service",
+        HYPERFLARE_FWD_UNIT,
+    ],
 }
 CLUSTER_MODE_ACTIVE_UNITS: Dict[str, List[str]] = {
-    "sp1": ["dsv41-tf-rank1.service", "dsv41-surgical-v3-rank1.service"],
-    "sp2": ["dsv41-tf-rank0.service", "dsv41-surgical-v3-rank0.service", "qwen4-35b-fp8.service"],
+    "sp1": ["dsv41-tf-rank1.service", "dsv41-surgical-v3-rank1.service", "flare-agent.service"],
+    "sp2": [
+        "dsv41-tf-rank0.service",
+        "dsv41-surgical-v3-rank0.service",
+        "qwen4-35b-fp8.service",
+        "flare-agent.service",
+        HYPERFLARE_FWD_UNIT,
+    ],
 }
 MODE_SWITCH: Dict[str, Any] = {
     "running": False, "done": True, "mode": None, "started_ts": 0.0,
@@ -2387,14 +2435,14 @@ ABLIT_SWITCH: Dict[str, Any] = {
     "steps": [], "error": None, "result": None,
 }
 MODE_LOCK = threading.Lock()
+DB_WRITE_LOCK = threading.Lock()
 
 
 def get_db() -> sqlite3.Connection:
     os.makedirs(DATA_DIR, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=15000;")
-    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=30000;")
     conn.execute("PRAGMA synchronous=NORMAL;")
     return conn
 
@@ -2402,6 +2450,7 @@ def get_db() -> sqlite3.Connection:
 def init_db() -> None:
     conn = get_db()
     with conn:
+        conn.execute("PRAGMA journal_mode=WAL;")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS samples (
@@ -3756,12 +3805,23 @@ def detect_workloads(
             )
 
     # 2. Detect TensorFold / SGLang / TensorRT-LLM / llama.cpp / Ollama
+    # Skip non-server shell/maintenance commands that merely reference paths containing these words.
+    maint_prefixes = (
+        "diff ", "ls ", "cat ", "cp ", "mv ", "rm ", "rsync ", "tar ", "find ", "grep ",
+        "stat ", "du ", "sha256sum ", "md5sum ", "head ", "tail ", "less ", "wc ", "chmod ",
+        "chown ", "ln ", "mkdir ", "rmdir ", "systemctl ", "journalctl ", "apt ", "dpkg ",
+        "dracut", "/usr/lib/dracut/", "ssh ", "scp ",
+    )
     for p in procs:
         if p["pid"] in matched_pids:
             continue
         args = p["args"]
-        cmd_l = args.lower()
+        cmd_l = args.lower().lstrip()
+        if cmd_l.startswith(maint_prefixes) or cmd_l.startswith(("sh -c ", "bash -c ", "/bin/sh -c ", "/bin/bash -c ")):
+            continue
         if any(k in cmd_l for k in ("tensorfold", "sglang", "trtllm", "llama-server", "ollama serve")):
+            if "tensorfold" in cmd_l and not any(x in cmd_l for x in ("serve", "tensorfold-dsv41", "python")):
+                continue
             matched_pids.add(p["pid"])
             if "tensorfold" in cmd_l:
                 engine = "TensorFold"
@@ -3854,19 +3914,21 @@ def detect_workloads(
 
     # 4. Detect RL training: Isaac Lab / Sim / Gym, MuJoCo / MJX / Brax, general RL
     rl_patterns = [
-        ("Isaac Lab / Sim", ("isaaclab", "isaacsim", "isaacgym", "omni.isaac", "rsl_rl", "rl_games", "skrl")),
-        ("MuJoCo", ("mujoco", "mjx", "brax", "dm_control", "mujoco_playground")),
-        ("RL Training", ("verl", "openrlhf", "trl ", "ppo.py", "grpo", "train_rl")),
+        ("Isaac Lab / Sim", (r"\bisaaclab\b", r"\bisaacsim\b", r"\bisaacgym\b", r"omni\.isaac", r"\brsl_rl\b", r"\brl_games\b", r"\bskrl\b")),
+        ("MuJoCo", (r"\bmujoco\b", r"\bmjx\b", r"\bbrax\b", r"\bdm_control\b", r"mujoco_playground")),
+        ("RL Training", (r"\bverl\b", r"\bopenrlhf\b", r"\btrl\b", r"\bppo\.py\b", r"\bgrpo\b", r"\btrain_rl\b")),
     ]
     for p in procs:
         if p["pid"] in matched_pids:
             continue
         args = p["args"]
-        cmd_l = args.lower()
+        cmd_l = args.lower().lstrip()
         if "memory_guard" in cmd_l or "server.py" in cmd_l or "spark-monitor" in cmd_l:
             continue
+        if cmd_l.startswith(maint_prefixes) or cmd_l.startswith(("sh -c ", "bash -c ", "/bin/sh -c ", "/bin/bash -c ")):
+            continue
         for engine, keywords in rl_patterns:
-            if any(k in cmd_l for k in keywords):
+            if any(re.search(k, cmd_l) for k in keywords):
                 matched_pids.add(p["pid"])
                 task = (
                     extract_flag_value(args, "--task")
@@ -4088,6 +4150,11 @@ def _log_step(text: str) -> None:
 
 
 def _cluster_role_map(current: str) -> Dict[str, Dict[str, str]]:
+    if current == "dsv41-hf":
+        return {
+            "sp1": {"role": "head", "badge": "HEAD · RANK 0", "detail": f"API :{HYPERFLARE_PORT}"},
+            "sp2": {"role": "worker", "badge": "WORKER · RANK 1", "detail": f"fwd :18402 → :{HYPERFLARE_PORT}"},
+        }
     if current == "dsv41-tf":
         return {
             "sp2": {"role": "head", "badge": "HEAD · RANK 0", "detail": "API :18402"},
@@ -4100,8 +4167,8 @@ def _cluster_role_map(current: str) -> Dict[str, Dict[str, str]]:
         }
     if current == "mixed":
         return {
-            "sp2": {"role": "head", "badge": "HEAD", "detail": "check unit states"},
-            "sp1": {"role": "worker", "badge": "WORKER", "detail": "check unit states"},
+            "sp2": {"role": "head", "badge": "CHECK UNITS", "detail": "mixed state"},
+            "sp1": {"role": "worker", "badge": "CHECK UNITS", "detail": "mixed state"},
         }
     return {}
 
@@ -4109,34 +4176,108 @@ def _cluster_role_map(current: str) -> Dict[str, Dict[str, str]]:
 def get_cluster_state() -> Dict[str, Any]:
     nodes = {n["id"]: n for n in NODES}
     states: Dict[str, Dict[str, str]] = {}
-    for nid in (CLUSTER_MODE_WORKER_NODE, CLUSTER_MODE_HEAD_NODE):
+    flare_running: Dict[str, bool] = {}
+    for nid in ("sp1", "sp2"):
         node = nodes.get(nid)
         units = CLUSTER_MODE_ACTIVE_UNITS.get(nid) or []
         st: Dict[str, str] = {u: "unreachable" for u in units}
+        fr = False
         if node and units:
-            cmd = "systemctl --user is-active " + " ".join(units) + " || true"
+            cmd = (
+                "systemctl --user is-active " + " ".join(units) + " || true; "
+                "echo __FLARE_RUN__=$(pgrep -fc 'flare run' 2>/dev/null || echo 0)"
+            )
             _rc, out, _err = _run_ssh_cmd(node, cmd, timeout=10.0)
             lines = [l.strip() for l in (out or "").splitlines() if l.strip()]
+            unit_lines = [l for l in lines if not l.startswith("__FLARE_RUN__=")]
             for i, u in enumerate(units):
-                if i < len(lines):
-                    st[u] = lines[i]
+                if i < len(unit_lines):
+                    st[u] = unit_lines[i]
+            for l in lines:
+                if l.startswith("__FLARE_RUN__="):
+                    try:
+                        fr = int(l.split("=", 1)[1].strip()) > 0
+                    except ValueError:
+                        fr = False
         states[nid] = st
-    head_st = states.get(CLUSTER_MODE_HEAD_NODE, {})
-    active_modes = [mid for mid, m in CLUSTER_MODES.items() if head_st.get(m["head"]) == "active"]
+        flare_running[nid] = fr
+    active_modes: List[str] = []
+    if states.get("sp2", {}).get("dsv41-tf-rank0.service") == "active":
+        active_modes.append("dsv41-tf")
+    if states.get("sp2", {}).get("qwen4-35b-fp8.service") == "active":
+        active_modes.append("qwen4")
+    if flare_running.get("sp1") or flare_running.get("sp2"):
+        active_modes.append("dsv41-hf")
     if len(active_modes) == 1:
         current = active_modes[0]
     elif len(active_modes) > 1:
         current = "mixed"
     else:
         current = "idle"
+    mode_meta = CLUSTER_MODES.get(current) or {}
+    head_node = mode_meta.get("head_node") or CLUSTER_MODE_HEAD_NODE
+    worker_node = mode_meta.get("worker_node") or CLUSTER_MODE_WORKER_NODE
     return {
         "current": current,
         "states": states,
+        "flare_running": flare_running,
         "switching": _switch_status(),
         "roles": _cluster_role_map(current),
-        "head_node": CLUSTER_MODE_HEAD_NODE,
-        "worker_node": CLUSTER_MODE_WORKER_NODE,
+        "head_node": head_node,
+        "worker_node": worker_node,
     }
+
+
+def _wait_flare_stopped(nodes: Dict[str, Dict[str, Any]], timeout_s: float = 45.0) -> None:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        busy = False
+        for nid in ("sp1", "sp2"):
+            n = nodes.get(nid)
+            if not n:
+                continue
+            _rc, out, _err = _run_ssh_cmd(n, "pgrep -fc 'flare run' 2>/dev/null || echo 0", timeout=8.0)
+            try:
+                if int((out or "0").strip().splitlines()[-1]) > 0:
+                    busy = True
+            except Exception:
+                pass
+        if not busy:
+            return
+        time.sleep(2.0)
+
+
+def _wait_hyperflare_ready(nodes: Dict[str, Dict[str, Any]], timeout_s: float = 360.0) -> None:
+    deadline = time.time() + timeout_s
+    t0 = time.time()
+    last_log = -20
+    while time.time() < deadline:
+        _rc, out, _err = _run_ssh_cmd(
+            nodes["sp1"],
+            "echo RUN=$(pgrep -fc 'flare run' 2>/dev/null || echo 0); "
+            f"echo HTTP=$(curl -s -m 3 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:{HYPERFLARE_PORT}/v1/models 2>/dev/null || echo 000)",
+            timeout=10.0,
+        )
+        parsed: Dict[str, str] = {}
+        for line in (out or "").splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                parsed[k.strip()] = v.strip()
+        run_cnt = 0
+        try:
+            run_cnt = int(parsed.get("RUN", "0"))
+        except ValueError:
+            run_cnt = 0
+        http_code = parsed.get("HTTP", "000")
+        if run_cnt > 0 and http_code == "200":
+            _log_step(f"HyperFlare ready on sp1:{HYPERFLARE_PORT} (API 200 OK)")
+            return
+        elapsed = int(time.time() - t0)
+        if elapsed - last_log >= 20:
+            last_log = elapsed
+            _log_step(f"waiting for HyperFlare model load... {elapsed}s (flare_run={run_cnt}, http={http_code})")
+        time.sleep(4.0)
+    raise RuntimeError(f"timed out waiting for HyperFlare /v1/models after {int(timeout_s)}s")
 
 
 def _mode_switch_worker(mode: str) -> None:
@@ -4144,6 +4285,22 @@ def _mode_switch_worker(mode: str) -> None:
     spec = CLUSTER_MODES[mode]
     try:
         _log_step(f"target mode: {mode} ({spec['label']})")
+        # 1. Stop any running HyperFlare Orbit groups on sp1 first.
+        sp1_node = nodes.get("sp1")
+        if sp1_node:
+            _log_step("stopping any running HyperFlare Orbit groups...")
+            stop_cmd = (
+                f"groups=$($HOME/.local/bin/flare orbit ls --cluster {HYPERFLARE_CLUSTER} 2>/dev/null | "
+                "awk 'NR>2 && $1!=\"\" {print $1}' | sort -u); "
+                "if [ -n \"$groups\" ]; then "
+                f"  for g in $groups; do echo \"stopping:$g\"; $HOME/.local/bin/flare orbit stop --cluster {HYPERFLARE_CLUSTER} \"$g\" || true; done; "
+                "else echo 'no_groups'; fi"
+            )
+            rc, out, err = _run_ssh_cmd(sp1_node, stop_cmd, timeout=90.0)
+            _log_step(f"orbit stop: {(out or '').strip().replace(chr(10), ' ') or ('ok' if rc == 0 else err[:120])}")
+            _wait_flare_stopped(nodes, timeout_s=45.0)
+
+        # 2. Stop systemd serving/forwarding units (including lan_fwd_unit on sp2 so :18402 is freed).
         for nid, units in CLUSTER_MODE_STOP_UNITS.items():
             node = nodes.get(nid)
             if not node:
@@ -4152,24 +4309,68 @@ def _mode_switch_worker(mode: str) -> None:
             cmd = "systemctl --user stop " + " ".join(units) + " || true"
             rc, _out, err = _run_ssh_cmd(node, cmd, timeout=240.0)
             _log_step(f"stop on {nid} {'done' if rc == 0 else f'returned rc={rc}: {err[:120]}'}")
-        if spec["worker"]:
-            node = nodes.get(CLUSTER_MODE_WORKER_NODE)
-            if not node:
-                raise RuntimeError(f"node {CLUSTER_MODE_WORKER_NODE} missing from config")
-            _log_step(f"starting worker on {CLUSTER_MODE_WORKER_NODE}: {spec['worker']}")
-            rc, _out, err = _run_ssh_cmd(node, f"systemctl --user start {spec['worker']}", timeout=300.0)
+
+        # 3. Start target mode.
+        if mode == "dsv41-hf":
+            for nid in ("sp1", "sp2"):
+                _log_step(f"ensuring flare-agent.service is active on {nid}")
+                rc, _out, err = _run_ssh_cmd(nodes[nid], "systemctl --user start flare-agent.service", timeout=30.0)
+                if rc != 0:
+                    raise RuntimeError(f"flare-agent start failed on {nid} rc={rc}: {err[:160]}")
+            _log_step(f"launching HyperFlare Orbit group {HYPERFLARE_GROUP_NAME} on cluster {HYPERFLARE_CLUSTER}...")
+            launch_cmd = (
+                f"core=$(ls -1dt {HYPERFLARE_CORE_ROOT}/gb10-tp2-*/model.safetensors {HYPERFLARE_CORE_ROOT}/*/gb10-tp2-*/model.safetensors 2>/dev/null | head -n1); "
+                "if [ -z \"$core\" ]; then echo 'NO_CORE_FOUND' >&2; exit 2; fi; "
+                "echo \"CORE=$core\"; "
+                "$HOME/.local/bin/flare orbit run \"$core\" "
+                f"--cluster {HYPERFLARE_CLUSTER} "
+                f"--name {HYPERFLARE_GROUP_NAME} "
+                f"--deployment {HYPERFLARE_DEPLOYMENT} "
+                f"--host 0.0.0.0 --port {HYPERFLARE_PORT} "
+                f"--served-model-name {HYPERFLARE_SERVED_MODEL} "
+                f"--kv-cache-limit {HYPERFLARE_KV_LIMIT} "
+                f"--memory-limit={HYPERFLARE_MEM_LIMIT} "
+                f"--max-concurrency {HYPERFLARE_MAX_CONC} "
+                f"--mtp-draft-tokens {HYPERFLARE_MTP_DRAFTS} "
+                f"--embedding-table-storage {HYPERFLARE_EMBED_STORAGE} "
+                f"--transfer-streams {HYPERFLARE_TRANSFER_STREAMS} "
+                "--detach"
+            )
+            rc, out, err = _run_ssh_cmd(nodes["sp1"], launch_cmd, timeout=120.0)
             if rc != 0:
-                raise RuntimeError(f"worker start failed rc={rc}: {err[:200]}")
-            _log_step("worker unit started")
-        node = nodes.get(CLUSTER_MODE_HEAD_NODE)
-        if not node:
-            raise RuntimeError(f"node {CLUSTER_MODE_HEAD_NODE} missing from config")
-        _log_step(f"starting head on {CLUSTER_MODE_HEAD_NODE}: {spec['head']}")
-        rc, _out, err = _run_ssh_cmd(node, f"systemctl --user start {spec['head']}", timeout=300.0)
-        if rc != 0:
-            raise RuntimeError(f"head start failed rc={rc}: {err[:200]}")
-        _log_step("head unit started")
-        time.sleep(3)
+                raise RuntimeError(f"HyperFlare orbit run failed rc={rc}: {(err or out or '')[:240]}")
+            if HYPERFLARE_FWD_UNIT:
+                _log_step(f"starting {HYPERFLARE_FWD_UNIT} on sp2")
+                rc, _out, err = _run_ssh_cmd(nodes["sp2"], f"systemctl --user start {HYPERFLARE_FWD_UNIT}", timeout=30.0)
+                if rc != 0:
+                    _log_step(f"warn: {HYPERFLARE_FWD_UNIT} start rc={rc}: {err[:120]}")
+            _wait_hyperflare_ready(nodes, timeout_s=360.0)
+        else:
+            head_nid = spec.get("head_node") or CLUSTER_MODE_HEAD_NODE
+            worker_nid = spec.get("worker_node") or CLUSTER_MODE_WORKER_NODE
+            if spec["worker"]:
+                node = nodes.get(worker_nid)
+                if not node:
+                    raise RuntimeError(f"node {worker_nid} missing from config")
+                _log_step(f"starting worker on {worker_nid}: {spec['worker']}")
+                rc, _out, err = _run_ssh_cmd(node, f"systemctl --user start {spec['worker']}", timeout=300.0)
+                if rc != 0:
+                    raise RuntimeError(f"worker start failed rc={rc}: {err[:200]}")
+                _log_step("worker unit started")
+            node = nodes.get(head_nid)
+            if not node:
+                raise RuntimeError(f"node {head_nid} missing from config")
+            _log_step(f"starting head on {head_nid}: {spec['head']}")
+            rc, _out, err = _run_ssh_cmd(node, f"systemctl --user start {spec['head']}", timeout=300.0)
+            if rc != 0:
+                raise RuntimeError(f"head start failed rc={rc}: {err[:200]}")
+            _log_step("head unit started")
+
+        time.sleep(2)
+        try:
+            run_poll_once()
+        except Exception:
+            pass
         st = get_cluster_state()
         with MODE_LOCK:
             MODE_SWITCH["done"] = True
@@ -4265,21 +4466,38 @@ def get_abliteration_state() -> Dict[str, Any]:
     configured_on = all(unit_on) if unit_vals else False
     configured_off = all(unit_off) if unit_vals else False
     consistent = configured_on or configured_off
+    runtime_on = all(v is not None and v > 0.0 for v in run_vals.values()) if run_vals else False
+    runtime_off = all(v is not None and v <= 0.0 for v in run_vals.values()) if run_vals else False
     active_mode = None
     try:
         active_mode = get_cluster_state().get("current")
     except Exception:
         pass
+    supported_on_active = active_mode == "dsv41-tf"
     pending_restart = False
+    reason = ""
     if active_mode == "dsv41-tf":
+        effective_enabled = runtime_on
         for nid, uv in unit_vals.items():
             rv = run_vals.get(nid)
             if rv is None or uv is None or abs(rv - uv) > 1e-6:
                 pending_restart = True
                 break
+    elif active_mode == "dsv41-hf":
+        effective_enabled = False
+        reason = "HyperFlare does not apply runtime abliteration"
+    elif active_mode == "qwen4":
+        effective_enabled = False
+        reason = "Qwen4-35B uses separate uncensored weights; TensorFold abliteration does not apply"
+    else:
+        effective_enabled = False
+        reason = "No TensorFold engine running; showing saved TensorFold preset"
     return {
-        "enabled": configured_on,
+        "enabled": effective_enabled,
+        "preset_enabled": configured_on,
         "configured_off": configured_off,
+        "runtime_on": runtime_on,
+        "runtime_off": runtime_off,
         "consistent": consistent,
         "mixed": not consistent,
         "unit_values": unit_vals,
@@ -4287,7 +4505,9 @@ def get_abliteration_state() -> Dict[str, Any]:
         "path_ok": path_ok,
         "pending_restart": pending_restart,
         "mode": active_mode,
+        "supported_on_active": supported_on_active,
         "supported": path_ok and any(v is not None for v in unit_vals.values()),
+        "reason": reason,
         "switching": _ablit_status(),
     }
 
@@ -4565,19 +4785,44 @@ def poll_node(node: Dict[str, Any]) -> Dict[str, Any]:
 
     cx7_ifaces: List[Dict[str, Any]] = []
     cx7_cur_map: Dict[str, Tuple[int, int]] = {}
+    ib_cur_map: Dict[str, Tuple[int, int]] = {}
     prev_cx7 = NODE_CX7_PREV.get(nid)
     dt_cx7 = (now_f - prev_cx7.get("ts", 0.0)) if prev_cx7 else 0.0
     prev_if_map = (prev_cx7.get("ifaces") or {}) if prev_cx7 else {}
+    prev_ib = NODE_IB_PREV.get(nid)
+    dt_ib = (now_f - prev_ib.get("ts", 0.0)) if prev_ib else 0.0
+    prev_ib_map = (prev_ib.get("guids") or {}) if prev_ib else {}
     total_rx_bytes = 0
     total_tx_bytes = 0
     total_rx_bps = 0.0
     total_tx_bps = 0.0
     have_any_bps = False
+    ib_rx_bytes = 0
+    ib_tx_bytes = 0
+    ib_rx_bps = 0.0
+    ib_tx_bps = 0.0
+    have_ib_bps = False
     up_count = 0
     max_speed_mbps = 0
     total_speed_mbps = 0
     for line in sec.get("CX7", []):
         parts = line.split()
+        if len(parts) < 4:
+            continue
+        if parts[0] == "IB":
+            # Deduplicate Socket-Direct dual-PCIe-domain HCAs sharing one sys_image_guid
+            guid = parts[1].strip()
+            try:
+                irx = int(parts[2]) * 4
+                itx = int(parts[3]) * 4
+            except ValueError:
+                continue
+            prev_pair = ib_cur_map.get(guid)
+            if prev_pair is None:
+                ib_cur_map[guid] = (irx, itx)
+            else:
+                ib_cur_map[guid] = (max(prev_pair[0], irx), max(prev_pair[1], itx))
+            continue
         if len(parts) < 5:
             continue
         ifname = parts[0].strip()
@@ -4624,18 +4869,36 @@ def poll_node(node: Dict[str, Any]) -> Dict[str, Any]:
                 "tx_bps": tx_bps,
             }
         )
+    if ib_cur_map:
+        for guid, (irx, itx) in ib_cur_map.items():
+            ib_rx_bytes += irx
+            ib_tx_bytes += itx
+            if 0.0 < dt_ib <= 900.0 and guid in prev_ib_map:
+                pirx, pitx = prev_ib_map[guid]
+                if irx >= pirx and itx >= pitx:
+                    ib_rx_bps += (irx - pirx) / dt_ib
+                    ib_tx_bps += (itx - pitx) / dt_ib
+                    have_ib_bps = True
+        NODE_IB_PREV[nid] = {"ts": now_f, "guids": ib_cur_map}
     if cx7_ifaces:
         cx7_ifaces.sort(key=lambda x: x["name"])
         NODE_CX7_PREV[nid] = {"ts": now_f, "ifaces": cx7_cur_map}
+        use_ib_bytes = ib_rx_bytes > total_rx_bytes or ib_tx_bytes > total_tx_bytes
+        use_ib_bps = have_ib_bps and (not have_any_bps or (ib_rx_bps + ib_tx_bps) > (total_rx_bps + total_tx_bps))
+        eff_rx_bps = round(ib_rx_bps, 1) if use_ib_bps else (round(total_rx_bps, 1) if have_any_bps else None)
+        eff_tx_bps = round(ib_tx_bps, 1) if use_ib_bps else (round(total_tx_bps, 1) if have_any_bps else None)
         result["cx7"] = {
             "ifaces": cx7_ifaces,
             "up_count": up_count,
             "max_speed_mbps": max_speed_mbps,
             "total_speed_mbps": total_speed_mbps,
-            "rx_bytes": total_rx_bytes,
-            "tx_bytes": total_tx_bytes,
-            "rx_bps": round(total_rx_bps, 1) if have_any_bps else None,
-            "tx_bps": round(total_tx_bps, 1) if have_any_bps else None,
+            "rx_bytes": max(total_rx_bytes, ib_rx_bytes) if use_ib_bytes else total_rx_bytes,
+            "tx_bytes": max(total_tx_bytes, ib_tx_bytes) if use_ib_bytes else total_tx_bytes,
+            "rx_bps": eff_rx_bps,
+            "tx_bps": eff_tx_bps,
+            "source": "roce" if (use_ib_bps or (use_ib_bytes and not have_any_bps)) else "netdev",
+            "rdma_rx_bps": round(ib_rx_bps, 1) if have_ib_bps else None,
+            "rdma_tx_bps": round(ib_tx_bps, 1) if have_ib_bps else None,
         }
 
     containers: List[Dict[str, Any]] = []
@@ -5486,12 +5749,15 @@ def persist_vps_sample() -> None:
     }
     cols = ", ".join(row.keys())
     marks = ", ".join(["?"] * len(row))
-    conn = get_db()
-    with conn:
-        conn.execute(f"INSERT INTO vps_samples ({cols}) VALUES ({marks})", list(row.values()))
-        if ts % 300 < POLL_INTERVAL:
-            conn.execute("DELETE FROM vps_samples WHERE ts < ?", (ts - RETENTION_DAYS * 86400,))
-    conn.close()
+    with DB_WRITE_LOCK:
+        conn = get_db()
+        try:
+            with conn:
+                conn.execute(f"INSERT INTO vps_samples ({cols}) VALUES ({marks})", list(row.values()))
+                if ts % 300 < POLL_INTERVAL:
+                    conn.execute("DELETE FROM vps_samples WHERE ts < ?", (ts - RETENTION_DAYS * 86400,))
+        finally:
+            conn.close()
 
 
 def run_vps_poll_once() -> None:
@@ -5641,7 +5907,15 @@ def build_vps_summary() -> Dict[str, Any]:
 def persist_poll_results(results: List[Dict[str, Any]]) -> None:
     now_ts = int(time.time())
     cutoff_ts = now_ts - RETENTION_DAYS * 86400
-    conn = get_db()
+    with DB_WRITE_LOCK:
+        conn = get_db()
+        try:
+            _persist_poll_results_locked(conn, results, now_ts, cutoff_ts)
+        finally:
+            conn.close()
+
+
+def _persist_poll_results_locked(conn: sqlite3.Connection, results: List[Dict[str, Any]], now_ts: int, cutoff_ts: int) -> None:
     with conn:
         for r in results:
             cx7 = r.get("cx7") or {}
@@ -5778,7 +6052,6 @@ def persist_poll_results(results: List[Dict[str, Any]]) -> None:
             conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
         except Exception:
             pass
-    conn.close()
 
 
 def rebuild_overview_cache() -> None:
@@ -7152,7 +7425,6 @@ def build_fitq_summary() -> Dict[str, Any]:
     p1_done = bool((p1.get("general") or {}).get("exists") and (p1.get("personal") or {}).get("exists"))
     p2_done = run_gen["status"] == "done" and run_pers["status"] == "done"
     merge = fw.get("merge") or {}
-    merge_done = bool(merge.get("width_map_exists") and merge.get("hout_merged_exists"))
     p3 = fw.get("phase3") or {}
     p3_state = p3.get("state") or {}
     p3_clock = p3.get("clock") or {}
@@ -7175,7 +7447,16 @@ def build_fitq_summary() -> Dict[str, Any]:
         if str(lv).lower() == "assembled" and str(lk).isdigit():
             assembled_set.add(int(lk))
     layers_done = len(assembled_set)
-    p3_done = p3_phase == "done" or bool(p3_clock.get("complete"))
+    p3_msi_exit = p3.get("msi_exit")
+    p3_asus_exit = p3.get("asus_exit")
+    p3_done = (
+        p3_phase == "done"
+        or bool(p3_clock.get("complete"))
+        or (p3_msi_exit == 0 and p3_asus_exit == 0)
+    )
+    if p3_done and layers_done < layers_total:
+        layers_done = layers_total
+    merge_done = bool(merge.get("width_map_exists") and (merge.get("hout_merged_exists") or p3_done))
 
     # Match claims and cumulative clock phases per host
     msi_claims = []
@@ -7306,7 +7587,7 @@ def build_fitq_summary() -> Dict[str, Any]:
                 pt["experts_round_mode"] = rounded_map[sk].get("mode") or ""
         lv = str(state_layers.get(sk) or "").lower()
         code = 0
-        if i in assembled_set:
+        if p3_done or i in assembled_set:
             code = 4
         elif pt and (pt.get("expert_claims") or pt.get("expert_sub_done", 0) > 0 or sk in open_max_map or sk in rounded_map):
             code = 3
@@ -7576,8 +7857,8 @@ def build_fitq_summary() -> Dict[str, Any]:
             "long_ctx_line": p3_msi_log.get("long_ctx_line") or p3_asus_log.get("long_ctx_line"),
             "below_3b_line": p3_msi_log.get("below_3b_line") or p3_asus_log.get("below_3b_line"),
             "dense_last": dense_last,
-            "mtp_assembled": bool(p3.get("mtp_assembled")),
-            "head_done": bool(p3.get("head_done")),
+            "mtp_assembled": bool(p3.get("mtp_assembled") or p3_done),
+            "head_done": bool(p3.get("head_done") or p3_done),
             "nodes": {
                 "lead": p3_msi_node,
                 "worker": p3_asus_node,
@@ -7757,17 +8038,20 @@ class SparkMonitorHandler(BaseHTTPRequestHandler):
             return
         use_gz = gz is not None and self._accepts_gzip() and len(raw) >= 512
         body = gz if use_gz else raw
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        if use_gz:
-            self.send_header("Content-Encoding", "gzip")
-            self.send_header("Vary", "Accept-Encoding")
-        if etag:
-            self.send_header("ETag", etag)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", cache_control)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            if use_gz:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            if etag:
+                self.send_header("ETag", etag)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache_control)
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
 
     def _send_json(self, payload: Any, status: int = 200) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
